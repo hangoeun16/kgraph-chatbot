@@ -70,6 +70,8 @@ app.py                     FastAPI endpoints + SSE streaming
 ├── graph/
 │   ├── store.py           Neo4j async CRUD operations
 │   ├── queries.py         Cypher query constants
+│   ├── resolver.py        Extracted references → permanent Person IDs
+│   ├── migrate.py         Idempotent legacy Person ID migration CLI
 │   └── temporal.py        Timeline event management
 │
 ├── memory/
@@ -142,6 +144,60 @@ export NEO4J_PASSWORD=...
 
 python app.py
 ```
+
+## Person ID migration
+
+Person nodes use backend-generated UUIDs as permanent identity. Application
+startup runs the migration automatically, or it can be run independently:
+
+```bash
+export NEO4J_URI=bolt://localhost:7687
+export NEO4J_USER=neo4j
+export NEO4J_PASSWORD=...
+python -m graph.migrate
+```
+
+The migration is safe and idempotent: it assigns UUIDs only to `Person` nodes
+that lack `person_id`, preserves all nodes/relationships/properties, normalizes
+missing `sex` to `unknown`, and creates the `person_person_id_unique`
+constraint. It intentionally does not merge same-name legacy Persons.
+Legacy `spouse_of` and `sibling_of` edges are also left untouched: new writes
+match those relationships in either direction, preserving their temporal
+properties without creating a reverse-direction duplicate.
+
+Verify it in Neo4j Browser:
+
+```cypher
+MATCH (p:Person) RETURN count(p) AS people,
+  count(p.person_id) AS people_with_ids,
+  count(DISTINCT p.person_id) AS distinct_ids;
+SHOW CONSTRAINTS YIELD name, type
+WHERE name = 'person_person_id_unique'
+RETURN name, type;
+MATCH (a:Person)-[r:FAMILY]->(b:Person)
+RETURN a.person_id AS source_id, b.person_id AS target_id,
+       r.relation AS relation, r.valid_from AS valid_from,
+       r.valid_until AS valid_until;
+```
+
+All three Person counts should match, and the uniqueness constraint should be
+present. Running `python -m graph.migrate` again should report `0 assigned`.
+
+### Unnamed Person identity and ordering
+
+Unnamed relatives and social contacts are ordinary `Person` nodes with a
+permanent UUID. They are enriched in place as sex, parent links, an exact
+`birth_order`, or partial `sibling_position` / `sex_position` evidence becomes
+available. `sex_position` deliberately keeps “youngest daughter” distinct from
+“youngest child.” Pairwise phrases such as “older brother” are stored as a
+cycle-checked `SIBLING_ORDER` evidence edge rather than a fabricated ordinal.
+Aliases are searchable without replacing the display name.
+
+These Phase 1-B properties require no destructive migration: older Persons may
+simply lack them until evidence is learned. Identity-equivalence conflicts are
+reported as merge proposals; they are not merged automatically. The store also
+provides an atomic, conflict-checking consolidation operation for explicitly
+confirmed equivalence.
 
 ## Example: timeline jumps in action
 

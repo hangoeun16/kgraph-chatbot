@@ -8,10 +8,15 @@ Replaces the old approach of prompting for raw JSON and manually parsing
 with string slicing (find('[') / find('{')).
 """
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from models.enums import FamilyRelation, SocialRelation
-
+from models.enums import (
+    FamilyRelation,
+    PairwiseOrder,
+    RelativeOrder,
+    Sex,
+    SocialRelation,
+)
 
 # --- Family extraction ---
 
@@ -26,27 +31,55 @@ class ExtractedFamilyRelation(BaseModel):
             (e.g. parent_of means person1 is parent of person2).
     """
 
-    person1: str
-    person2: str
+    person1: str | None = None
+    person2: str | None = None
     relation: FamilyRelation
+    person1_sex: Sex = Sex.UNKNOWN
+    person2_sex: Sex = Sex.UNKNOWN
+    person1_reference_id: str | None = None
+    person2_reference_id: str | None = None
+    person1_is_distinct: bool = False
+    person2_is_distinct: bool = False
+    person1_distinct_evidence: str | None = None
+    person2_distinct_evidence: str | None = None
+    person1_existing_ref: str | None = None
+    person2_existing_ref: str | None = None
+    person1_birth_order: int | None = None
+    person2_birth_order: int | None = None
+    person1_sibling_position: RelativeOrder | None = None
+    person2_sibling_position: RelativeOrder | None = None
+    person1_sex_position: RelativeOrder | None = None
+    person2_sex_position: RelativeOrder | None = None
+
+
+class ExtractedChildReference(BaseModel):
+    """Identity clues for one unnamed child in a counted group."""
+
+    sex: Sex = Sex.UNKNOWN
+    birth_order: int | None = None
+    sibling_position: RelativeOrder | None = None
+    sex_position: RelativeOrder | None = None
+    existing_person_ref: str | None = None
 
 
 class ExtractedChildCount(BaseModel):
-    """A count of unnamed children shared by one or more co-parents.
+    """A total child count shared by one or more co-parents.
 
-    Used when the user says something like "they have 3 kids" without
-    providing names. A single set of placeholder nodes is created and
-    linked to every listed parent, so a couple's children are shared
+    Used when the user says something like "they have 3 kids". Named and
+    unnamed children both contribute to the total. One Person group is
+    reconciled and linked to every listed parent, so a couple's children are shared
     rather than duplicated per parent.
 
     Attributes:
         parents: Names of every parent who shares these children. A single
             parent is just a list of length one.
-        count: Number of unnamed children.
+        count: Total number of children in this family group.
     """
 
     parents: list[str]
-    count: int
+    count: int = Field(ge=0)
+    children: list[ExtractedChildReference] = Field(default_factory=list)
+    parent_reference_ids: list[str] = Field(default_factory=list)
 
 
 class ExtractedChildNaming(BaseModel):
@@ -62,6 +95,59 @@ class ExtractedChildNaming(BaseModel):
 
     parent: str
     child_name: str
+    sex: Sex = Sex.UNKNOWN
+    birth_order: int | None = None
+    sibling_position: RelativeOrder | None = None
+    sex_position: RelativeOrder | None = None
+    existing_person_ref: str | None = None
+    parent_reference_id: str | None = None
+
+
+class ExtractedPersonEnrichment(BaseModel):
+    """New evidence about a Person whose identity may still be unnamed.
+
+    Parent names anchor child/sibling descriptions such as "their youngest
+    daughter".  ``assigned_name`` names an unnamed Person; ``alias`` adds a
+    searchable nickname without changing the display name.
+    """
+
+    subject_name: str | None = None
+    subject_reference_id: str | None = None
+    existing_person_ref: str | None = None
+    parents: list[str] = Field(default_factory=list)
+    parent_reference_ids: list[str] = Field(default_factory=list)
+    sex: Sex = Sex.UNKNOWN
+    birth_order: int | None = None
+    sibling_position: RelativeOrder | None = None
+    sex_position: RelativeOrder | None = None
+    relative_order: PairwiseOrder | None = None
+    relative_to_name: str | None = None
+    relative_to_reference_id: str | None = None
+    relative_to_existing_ref: str | None = None
+    assigned_name: str | None = None
+    alias: str | None = None
+    description: str = ""
+
+
+class ExtractedEquivalence(BaseModel):
+    """Explicit evidence that two previously created references may coincide."""
+
+    person1: str | None = None
+    person2: str | None = None
+    person1_reference_id: str | None = None
+    person2_reference_id: str | None = None
+    person1_existing_ref: str | None = None
+    person2_existing_ref: str | None = None
+    evidence: str
+
+
+class ExtractedRename(BaseModel):
+    """An explicit rename of an already-existing named Person."""
+
+    existing_name: str
+    new_name: str
+    existing_reference_id: str | None = None
+    sex: Sex = Sex.UNKNOWN
 
 
 class FamilyExtractionResult(BaseModel):
@@ -73,9 +159,12 @@ class FamilyExtractionResult(BaseModel):
         child_namings: Placeholder children being given real names.
     """
 
-    relationships: list[ExtractedFamilyRelation] = []
-    child_counts: list[ExtractedChildCount] = []
-    child_namings: list[ExtractedChildNaming] = []
+    relationships: list[ExtractedFamilyRelation] = Field(default_factory=list)
+    child_counts: list[ExtractedChildCount] = Field(default_factory=list)
+    child_namings: list[ExtractedChildNaming] = Field(default_factory=list)
+    renames: list[ExtractedRename] = Field(default_factory=list)
+    person_enrichments: list[ExtractedPersonEnrichment] = Field(default_factory=list)
+    equivalences: list[ExtractedEquivalence] = Field(default_factory=list)
 
 
 # --- Attribute extraction ---
@@ -90,15 +179,25 @@ class ExtractedAttribute(BaseModel):
         value: Attribute value (e.g. "30", "engineer", "painting").
     """
 
-    person: str
+    person: str | None = None
     key: str
     value: str
+    sex: Sex = Sex.UNKNOWN
+    person_reference_id: str | None = None
+    person_is_distinct: bool = False
+    person_distinct_evidence: str | None = None
+    existing_person_ref: str | None = None
+    parent_names: list[str] = Field(default_factory=list)
+    parent_reference_ids: list[str] = Field(default_factory=list)
+    birth_order: int | None = None
+    sibling_position: RelativeOrder | None = None
+    sex_position: RelativeOrder | None = None
 
 
 class AttributeExtractionResult(BaseModel):
     """Output of the attribute extraction step."""
 
-    attributes: list[ExtractedAttribute] = []
+    attributes: list[ExtractedAttribute] = Field(default_factory=list)
 
 
 # --- Social relationship extraction ---
@@ -114,16 +213,24 @@ class ExtractedSocialRelation(BaseModel):
         target_is_person: True if the target is a character, False if concept.
     """
 
-    person: str
+    person: str | None = None
     relation: SocialRelation
-    target: str
+    target: str | None = None
     target_is_person: bool = False
+    person_reference_id: str | None = None
+    target_reference_id: str | None = None
+    person_is_distinct: bool = False
+    target_is_distinct: bool = False
+    person_distinct_evidence: str | None = None
+    target_distinct_evidence: str | None = None
+    person_existing_ref: str | None = None
+    target_existing_ref: str | None = None
 
 
 class SocialExtractionResult(BaseModel):
     """Output of the social relationship extraction step."""
 
-    relationships: list[ExtractedSocialRelation] = []
+    relationships: list[ExtractedSocialRelation] = Field(default_factory=list)
 
 
 # --- Conflict detection ---

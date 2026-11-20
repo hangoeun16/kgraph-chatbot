@@ -12,16 +12,16 @@ from collections.abc import AsyncGenerator
 
 from openai import AsyncOpenAI
 
-from models.events import StreamEvent, StreamEventType
-from models.extraction import ConflictCheckResult
 from extraction.client import LLMClient
 from extraction.service import ExtractionService
 from graph.store import GraphStore
 from graph.temporal import TimelineManager
 from memory.manager import MemoryManager
-from pipeline.moderator import check_content_safety
+from models.events import StreamEvent, StreamEventType
+from models.extraction import ConflictCheckResult
 from pipeline.applier import GraphApplier
-
+from pipeline.clarification import ClarificationManager
+from pipeline.moderator import check_content_safety
 
 # Chatbot personality prompt (neutral tone, no longer "girly")
 _SYSTEM_PROMPT = """You are a helpful AI assistant that tracks characters \
@@ -84,10 +84,16 @@ class ChatPipeline:
         self._timeline = TimelineManager(self._store)
         self._applier = GraphApplier(self._store, self._timeline)
         self._memory = MemoryManager(self._llm, window_size=20)
+        self._clarifications = ClarificationManager(self._store, self._applier._resolver)
 
     async def start(self) -> None:
         """Initialize connections and load state."""
         await self._store.connect()
+        migration = await self._store.migrate_person_ids()
+        if migration["assigned"]:
+            print(
+                f"Assigned permanent IDs to {migration['assigned']} legacy Persons."
+            )
         await self._timeline.load()
 
     async def shutdown(self) -> None:
@@ -128,6 +134,15 @@ class ChatPipeline:
                 yield _rejected(f"Content flagged: {categories}")
                 return
 
+            # Handle an explicit answer to a previously offered identity decision.
+            consumed, response, changes = await self._clarifications.respond(message)
+            if consumed:
+                if changes:
+                    await self._record_applied_timeline(changes, message)
+                yield StreamEvent(type=StreamEventType.TOKEN, content=response)
+                yield StreamEvent(type=StreamEventType.DONE)
+                return
+
             # --- Stage 2: Time-shift detection ---
             yield _status("Checking the timeline...")
 
@@ -164,11 +179,16 @@ class ChatPipeline:
             yield _status("Understanding relationships...")
 
             existing_people = await self._get_existing_people()
+            identity_context = await self._store.build_extraction_context()
 
             family_result, attr_result, social_result = (
                 await self._extract_all(
                     message=message,
-                    context=context,
+                    context=(
+                        context
+                        + "\n\nInternal identity records (for extraction only):\n"
+                        + identity_context
+                    ),
                     existing_people=existing_people,
                     timeline_summary=timeline_summary,
                 )
@@ -177,18 +197,41 @@ class ChatPipeline:
             # --- Stage 5: Apply to graph ---
             yield _status("Updating the story graph...")
 
-            await self._applier.apply_family(family_result)
-            await self._applier.apply_attributes(attr_result)
-            await self._applier.apply_social(social_result)
+            apply_result = await self._applier.apply_all(
+                family_result, attr_result, social_result, message=message
+            )
+            if apply_result.ambiguous or apply_result.skipped:
+                print(
+                    "Skipped ambiguous/conflicting Person references: "
+                    f"{apply_result.ambiguous + apply_result.skipped}"
+                )
+            if apply_result.merge_proposals:
+                print(
+                    "Unresolved Person equivalence proposals: "
+                    f"{apply_result.merge_proposals}"
+                )
 
-            # Record a timeline event if new info was extracted
-            if (
-                family_result.relationships
-                or family_result.child_counts
-                or family_result.child_namings
-            ):
-                description = self._summarize_family_event(family_result)
-                await self._timeline.record_event(description, message)
+            await self._record_applied_timeline(apply_result, message)
+
+            clarification_question = await self._clarifications.propose(apply_result)
+            if clarification_question:
+                yield StreamEvent(
+                    type=StreamEventType.AMBIGUITY,
+                    content=clarification_question,
+                )
+                yield StreamEvent(type=StreamEventType.DONE)
+                return
+
+            for ambiguity in apply_result.ambiguous:
+                yield StreamEvent(
+                    type=StreamEventType.AMBIGUITY,
+                    content=f"Needs clarification: {ambiguity.reason}",
+                )
+            for proposal in apply_result.merge_proposals:
+                yield StreamEvent(
+                    type=StreamEventType.AMBIGUITY,
+                    content=f"Needs identity confirmation: {proposal.reason}",
+                )
 
             # --- Stage 6: Stream response ---
             yield _status("")  # Clear status message
@@ -221,7 +264,7 @@ class ChatPipeline:
 
             yield StreamEvent(type=StreamEventType.DONE)
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - stream boundary reports failures
             print(f"Pipeline error: {e}")
             yield StreamEvent(
                 type=StreamEventType.ERROR,
@@ -236,6 +279,8 @@ class ChatPipeline:
         """Clear all graph data, timeline, and conversation memory."""
         await self._store.clear()
         self._timeline = TimelineManager(self._store)
+        self._applier._timeline = self._timeline
+        self._clarifications.clear()
         self._memory.clear()
         return "Memory cleared!"
 
@@ -289,19 +334,98 @@ class ChatPipeline:
             timeline_summary=timeline_summary,
         )
 
+        family_reference_guide = self._message_reference_guide(family_result)
+        attribute_context = self._with_reference_guide(
+            context, family_reference_guide
+        )
+
         attr_result = await self._extractor.extract_attributes(
             message=message,
-            context=context,
+            context=attribute_context,
             existing_people=existing_people,
+        )
+
+        combined_reference_guide = family_reference_guide + self._message_reference_guide(
+            attr_result
         )
 
         social_result = await self._extractor.extract_social(
             message=message,
-            context=context,
+            context=self._with_reference_guide(
+                context, combined_reference_guide
+            ),
             existing_people=existing_people,
         )
 
         return family_result, attr_result, social_result
+
+    @staticmethod
+    def _with_reference_guide(context: str, entries: list[tuple[str, str]]) -> str:
+        if not entries:
+            return context
+        unique = list(dict.fromkeys(entries))
+        guide = ", ".join(f"{reference}={label}" for reference, label in unique)
+        return (
+            context
+            + "\n\nMessage-local references already assigned; reuse these exactly: "
+            + guide
+        )
+
+    @staticmethod
+    def _message_reference_guide(result) -> list[tuple[str, str]]:
+        entries: list[tuple[str, str]] = []
+
+        def add(reference, label):
+            if reference and label:
+                entries.append((reference, label))
+
+        for relation in getattr(result, "relationships", []):
+            if hasattr(relation, "person1_reference_id"):
+                add(relation.person1_reference_id, relation.person1 or "unnamed person")
+                add(relation.person2_reference_id, relation.person2 or "unnamed person")
+            else:
+                add(relation.person_reference_id, relation.person or "unnamed person")
+                if getattr(relation, "target_is_person", False):
+                    add(relation.target_reference_id, relation.target or "unnamed person")
+        for attribute in getattr(result, "attributes", []):
+            add(attribute.person_reference_id, attribute.person or "unnamed person")
+        for enrichment in getattr(result, "person_enrichments", []):
+            add(
+                enrichment.subject_reference_id,
+                enrichment.subject_name or enrichment.description or "unnamed person",
+            )
+            add(
+                enrichment.relative_to_reference_id,
+                enrichment.relative_to_name or "relative sibling",
+            )
+        for child_group in getattr(result, "child_counts", []):
+            for reference, parent in zip(
+                child_group.parent_reference_ids, child_group.parents
+            ):
+                add(reference, parent)
+        for naming in getattr(result, "child_namings", []):
+            add(naming.parent_reference_id, naming.parent)
+        for rename in getattr(result, "renames", []):
+            add(rename.existing_reference_id, rename.existing_name)
+        return entries
+
+    async def _record_applied_timeline(self, apply_result, message: str) -> None:
+        """Record only family mutations that the graph actually accepted."""
+        family_changes = [
+            operation for operation in apply_result.applied
+            if operation.kind in {
+                "family_relationship",
+                "child_group",
+                "child_naming",
+                "rename",
+                "person_enrichment",
+            }
+        ]
+        if family_changes:
+            await self._timeline.record_event(
+                "; ".join(operation.description for operation in family_changes),
+                message,
+            )
 
     @staticmethod
     def _summarize_family_event(result) -> str:
@@ -316,6 +440,10 @@ class ChatPipeline:
             parts.append(f"{parents} have {cc.count} children")
         for cn in result.child_namings:
             parts.append(f"{cn.parent}'s child named {cn.child_name}")
+        for rename in result.renames:
+            parts.append(
+                f"{rename.existing_name} is now called {rename.new_name}"
+            )
         return "; ".join(parts) if parts else "Story updated"
 
 

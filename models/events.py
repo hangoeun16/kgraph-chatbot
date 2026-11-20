@@ -17,6 +17,7 @@ class StreamEventType(str, Enum):
     DONE = "done"
     REJECTED = "rejected"
     ERROR = "error"
+    AMBIGUITY = "ambiguity"
 
 
 class StreamEvent(BaseModel):

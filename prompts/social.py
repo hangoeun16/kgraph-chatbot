@@ -22,5 +22,14 @@ For each relationship, identify:
 - The target (can be another character or a concept like "pizza", "music")
 - Whether the target is a person or a concept
 
+Assign short message-local reference IDs to Person sources and Person targets,
+reusing one ID for each person throughout the message. Never emit UUIDs. Only
+set an is_distinct field when the message explicitly distinguishes a new
+same-name person, and include a shortest verbatim distinct_evidence phrase.
+If the context lists message-local references already assigned by earlier
+extractors, reuse those exact IDs for the same people.
+
+Person names may be null when the message explicitly introduces an unnamed friend or other identifiable person. The context may contain ref=person:<UUID>; copy a relevant complete token into the matching existing_ref field and never invent one.
+
 If no social relationships are found, return an empty list.
 """

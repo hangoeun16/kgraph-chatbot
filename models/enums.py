@@ -16,6 +16,28 @@ class Sex(str, Enum):
     UNKNOWN = "unknown"
 
 
+class RelativeOrder(str, Enum):
+    """A partial sibling-order fact when an exact ordinal is unavailable.
+
+    ``sibling_position`` applies to every child in the sibling group while
+    ``sex_position`` applies only within a sex subgroup (for example,
+    "youngest daughter").  Keeping the scope on the field prevents the two
+    meanings from being conflated.
+    """
+
+    ELDEST = "eldest"
+    YOUNGEST = "youngest"
+    MIDDLE = "middle"
+    ONLY = "only"
+
+
+class PairwiseOrder(str, Enum):
+    """An order relation to one specifically identified sibling."""
+
+    OLDER = "older"
+    YOUNGER = "younger"
+
+
 class FamilyRelation(str, Enum):
     """Base family relations stored as graph edges.
 

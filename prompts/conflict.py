@@ -24,6 +24,7 @@ A conflict is ONLY a direct factual contradiction:
 - Adding new characters or relationships
 - Providing more details about existing characters
 - Naming previously unnamed characters
+- Explicitly renaming an existing character (for example, "Emma is now called Sophia")
 - Expanding the story with new information
 
 Default to no conflict if uncertain.
