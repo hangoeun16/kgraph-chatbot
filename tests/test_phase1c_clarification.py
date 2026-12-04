@@ -98,7 +98,8 @@ def test_merge_requires_explicit_consent_and_is_one_shot():
             person_ids=[a, b], reason="User stated identity equivalence",
         )])
         question = await manager.propose(proposal)
-        assert "SAME person" in question and b in store.people
+        assert "same person" in question and b in store.people
+        assert a not in question and b not in question
         consumed, _response, applied = await manager.respond("yes")
         assert consumed and applied and applied.applied[0].kind == "confirmed_merge"
         assert a in store.people and b not in store.people
@@ -133,6 +134,53 @@ def test_multiple_independent_ambiguities_do_not_pick_one():
         result.ambiguous.append(result.ambiguous[0].model_copy())
         assert await manager.propose(result) is None
         assert manager.pending is None
+    asyncio.run(run())
+
+
+def test_successful_three_child_group_does_not_surface_resolver_diagnostic():
+    """Aggregate creation never requires selecting one of its unnamed children."""
+    async def run():
+        store = FakeGraphStore()
+        manager = ClarificationManager(store, PersonResolver(store))
+        result = GraphApplyResult(
+            applied=[GraphOperation(
+                kind="child_group",
+                description="Kim & Jim have 3 children",
+                person_ids=[pid(index) for index in range(1, 6)],
+            )],
+            ambiguous=[GraphOperation(
+                kind="person_resolution",
+                description="An auxiliary extraction could not select one child",
+                candidate_ids=[pid(index) for index in range(3, 6)],
+                reason="Multiple unnamed Persons match the supplied family clues",
+            )],
+        )
+
+        assert await manager.propose(result) is None
+        assert manager.pending is None
+
+    asyncio.run(run())
+
+
+def test_genuine_specific_person_ambiguity_still_requests_safe_clarification():
+    async def run():
+        store = FakeGraphStore()
+        manager = ClarificationManager(store, PersonResolver(store))
+        result = GraphApplyResult(ambiguous=[GraphOperation(
+            kind="person_resolution",
+            reference="Alex",
+            description="Could not resolve Alex",
+            candidate_ids=[pid(1), pid(2)],
+            reason="internal resolver detail that must not be shown",
+        )])
+
+        question = await manager.propose(result)
+        assert "more than one possible person" in question
+        assert "Alex" in question
+        assert "internal resolver" not in question
+        assert pid(1) not in question and pid(2) not in question
+        assert manager.pending is None
+
     asyncio.run(run())
 
 

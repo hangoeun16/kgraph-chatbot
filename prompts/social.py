@@ -22,6 +22,13 @@ For each relationship, identify:
 - The target (can be another character or a concept like "pizza", "music")
 - Whether the target is a person or a concept
 
+Classify the temporal operation as ADD, CHANGE, END, or CORRECT. END and
+CORRECT must copy an exact relationship:<UUID> from context into
+target_relationship_id. CHANGE must identify the exact prior relationship in
+previous_relationship_id. Do not guess destructive targets, and do not assume
+that every social relation is exclusive. A later ADD does not end an earlier
+relationship unless the message explicitly says so.
+
 Assign short message-local reference IDs to Person sources and Person targets,
 reusing one ID for each person throughout the message. Never emit UUIDs. Only
 set an is_distinct field when the message explicitly distinguishes a new

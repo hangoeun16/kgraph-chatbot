@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>KGraph</title>
-    <link rel="stylesheet" href="/static/css/style.css">
+    <link rel="stylesheet" href="/static/css/style.css?v={{ frontend_asset_version }}">
 </head>
 <body>
     <div class="app">
@@ -13,14 +13,15 @@
             <h1 class="header__title">KGraph</h1>
             <p class="header__subtitle">Narrative memory with temporal reasoning</p>
             <div class="header__actions">
-                <button id="btn-graph" class="btn btn--ghost" aria-label="View graph">
+                <button id="btn-graph" class="btn btn--ghost" type="button" aria-label="Open Character Map">
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                         <circle cx="6" cy="6" r="3"/><circle cx="18" cy="18" r="3"/><circle cx="18" cy="6" r="3"/>
                         <line x1="8.5" y1="7.5" x2="15.5" y2="16.5"/><line x1="15.5" y1="6" x2="8.5" y2="6"/>
                     </svg>
-                    Graph
+                    Character Map
                 </button>
-                <button id="btn-clear" class="btn btn--ghost" aria-label="Clear memory">Clear</button>
+                <button id="btn-new" class="btn btn--ghost" type="button" aria-label="Start a new conversation">New Conversation</button>
+                <button id="btn-delete" class="btn btn--ghost" type="button" aria-label="Delete current conversation">Delete</button>
             </div>
         </header>
 
@@ -39,6 +40,7 @@
             <textarea
                 id="input"
                 class="input-area__field"
+                aria-label="Message"
                 placeholder="Tell me about your characters..."
                 rows="1"
                 autofocus
@@ -51,19 +53,67 @@
         </div>
     </div>
 
-    <!-- Graph modal -->
-    <dialog id="graph-modal" class="modal">
+    <!-- Conversation-synchronized Character Map. The backend owns narrative time. -->
+    <dialog id="graph-modal" class="modal modal--character-map" aria-labelledby="character-map-title">
         <div class="modal__header">
-            <h2 class="modal__title">Knowledge Graph</h2>
-            <button id="btn-close-modal" class="btn btn--ghost" aria-label="Close">✕</button>
-        </div>
-        <div class="modal__body">
-            <div id="graph-container" class="graph-container">
-                <p class="graph-container__empty">No data yet. Start a conversation to build the graph.</p>
+            <div class="character-map-heading">
+                <h2 id="character-map-title" class="modal__title">Character Map</h2>
+                <p id="character-map-time" class="character-map-heading__time">Current narrative event</p>
+                <span id="character-map-revision" class="character-map-heading__revision">Revision 0</span>
             </div>
+            <button id="btn-close-modal" class="btn btn--ghost" aria-label="Close Character Map">✕</button>
         </div>
+        <div class="character-map-toolbar" role="toolbar" aria-label="Character Map controls">
+            <button id="btn-map-zoom-out" class="map-control" type="button" aria-label="Zoom out">−</button>
+            <button id="btn-map-zoom-in" class="map-control" type="button" aria-label="Zoom in">+</button>
+            <button id="btn-map-fit" class="map-control map-control--text" type="button">Fit to view</button>
+            <span class="character-map-toolbar__spacer"></span>
+            <button id="btn-map-refresh" class="map-control map-control--text" type="button">Refresh snapshot</button>
+        </div>
+        <aside id="character-map-warnings" class="character-map-warnings" hidden aria-label="Character Map integrity warnings">
+            <strong>Some data needs attention</strong>
+            <ul id="character-map-warning-list"></ul>
+        </aside>
+        <div class="character-map-workspace">
+            <div id="character-map-stage" class="character-map-stage">
+                <div id="character-map-loading" class="character-map-state" role="status">
+                    <span class="character-map-spinner" aria-hidden="true"></span>
+                    <p>Building the family view…</p>
+                </div>
+                <div id="character-map-empty" class="character-map-state" hidden>
+                    <p class="character-map-state__title">No characters at this narrative event</p>
+                    <p>Start a conversation or move to an event where characters exist.</p>
+                </div>
+                <div id="character-map-error" class="character-map-state character-map-state--error" hidden role="alert">
+                    <p id="character-map-error-message">The Character Map could not be loaded.</p>
+                    <button id="btn-map-retry" class="btn btn--ghost" type="button">Try again</button>
+                </div>
+                <svg
+                    id="character-map-svg"
+                    class="character-map-svg"
+                    role="group"
+                    aria-roledescription="family relationship diagram"
+                    aria-labelledby="character-map-title character-map-time"
+                    hidden
+                >
+                    <g id="character-map-viewport"></g>
+                </svg>
+            </div>
+            <aside id="character-detail" class="character-detail" aria-labelledby="character-detail-name" hidden>
+                <button id="btn-close-detail" class="character-detail__close" type="button" aria-label="Close character details">✕</button>
+                <div id="character-detail-body"></div>
+            </aside>
+        </div>
+        <div class="character-map-legend" aria-label="Relationship legend">
+            <span><i class="legend-line legend-line--parent"></i>Parent / child</span>
+            <span><i class="legend-line legend-line--spouse"></i>Spouse</span>
+            <span><i class="legend-line legend-line--sibling"></i>Sibling</span>
+            <span class="character-map-legend__note">Drag to pan · Scroll to zoom</span>
+        </div>
+        <div id="character-map-announcer" class="sr-only" aria-live="polite"></div>
     </dialog>
 
-    <script src="/static/js/chat.js"></script>
+    <script src="/static/js/character-map.bundle.js?v={{ frontend_asset_version }}"></script>
+    <script src="/static/js/chat.js?v={{ frontend_asset_version }}"></script>
 </body>
 </html>

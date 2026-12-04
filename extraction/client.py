@@ -42,10 +42,12 @@ class LLMClient:
         api_key: str,
         model: str = "gpt-4o",
         temperature: float = 0.7,
+        extraction_temperature: float = 0.0,
     ) -> None:
         self._client = AsyncOpenAI(api_key=api_key)
         self._model = model
         self._temperature = temperature
+        self._extraction_temperature = extraction_temperature
 
     async def extract(
         self,
@@ -71,7 +73,10 @@ class LLMClient:
         """
         response = await self._client.beta.chat.completions.parse(
             model=self._model,
-            temperature=self._temperature,
+            # Structured extraction drives persistent graph mutations.  Keep
+            # it deterministic; the higher conversational temperature is
+            # reserved for the final natural-language response stream.
+            temperature=self._extraction_temperature,
             messages=[
                 {"role": "system", "content": system},
                 {"role": "user", "content": user},

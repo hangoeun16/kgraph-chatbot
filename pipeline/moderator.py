@@ -3,9 +3,15 @@
 Async version of the original content_moderator.py.
 """
 
-from openai import AsyncOpenAI
+import logging
+
+from openai import AsyncOpenAI, AuthenticationError
 
 from models.events import ModerationResult
+from pipeline.error_handling import log_pipeline_exception
+
+
+logger = logging.getLogger(__name__)
 
 
 # Category mapping: API field name -> human-readable label
@@ -46,7 +52,16 @@ async def check_content_safety(
 
         return ModerationResult(is_safe=False, flagged_categories=flagged)
 
-    except Exception as e:
+    except AuthenticationError:
+        # Invalid server credentials cannot recover in later extraction calls.
+        # Let the stream boundary return a precise, non-mutating failure.
+        raise
+    except Exception as exc:
         # Allow conversation to continue on moderation API failure
-        print(f"Moderation error: {e}")
+        log_pipeline_exception(
+            logger,
+            exc,
+            stage="moderation",
+            story_id="unactivated",
+        )
         return ModerationResult(is_safe=True)

@@ -6,15 +6,59 @@ may be created.
 """
 
 import asyncio
+import inspect
 from collections.abc import Callable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from uuid import UUID, uuid4
 
 from graph.store import GraphStore
-from models.character import Character
+from models.character import Character, canonical_name, name_key
 from models.enums import RelativeOrder, Sex
+
+
+def _story_kwargs(story_id: str, method=None) -> dict[str, str]:
+    """Keep legacy test doubles compatible while scoping non-default stories."""
+    if story_id == "default":
+        return {}
+    if method is not None:
+        parameters = inspect.signature(method).parameters.values()
+        if not any(
+            parameter.name == "story_id"
+            or parameter.kind is inspect.Parameter.VAR_KEYWORD
+            for parameter in parameters
+        ):
+            return {}
+    return {"story_id": story_id}
+
+
+NEW_PERSON = "__new_person__"  # Explicit user choice, never an LLM-generated ID.
+
+
+def _without_conflicting_clues(candidate: dict, reference: "PersonReference") -> "PersonReference":
+    """Respect a user's identity selection without overwriting existing clues."""
+    updates = {}
+    known_sex = candidate.get("sex") or Sex.UNKNOWN.value
+    if reference.sex is not Sex.UNKNOWN and known_sex not in {
+        Sex.UNKNOWN.value, reference.sex.value,
+    }:
+        updates["sex"] = Sex.UNKNOWN
+    if (reference.birth_order is not None and candidate.get("birth_order") is not None
+            and candidate["birth_order"] != reference.birth_order):
+        updates["birth_order"] = None
+    for key in ("sibling_position", "sex_position"):
+        expected, existing = getattr(reference, key), candidate.get(key)
+        if expected is not None and existing is not None and existing != expected.value:
+            updates[key] = None
+    attributes = candidate.get("attributes") or {}
+    kept = tuple(
+        (key, value) for key, value in reference.attributes
+        if attributes.get(key) in (None, value)
+    )
+    if kept != reference.attributes:
+        updates["attributes"] = kept
+    return replace(reference, **updates) if updates else reference
 
 
 class ResolutionStatus(str, Enum):
@@ -76,7 +120,9 @@ class PersonResolver:
         self._story_locks: dict[str, asyncio.Lock] = {}
 
     @asynccontextmanager
-    async def session(self, story_id: str = "default"):
+    async def session(
+        self, story_id: str = "default", overrides: dict[str, str] | None = None
+    ):
         """Create request-local identity state under a story-scoped lock.
 
         Serializing candidate-search/create sequences prevents two concurrent
@@ -86,7 +132,7 @@ class PersonResolver:
         """
         lock = self._story_locks.setdefault(story_id, asyncio.Lock())
         async with lock:
-            yield PersonResolverSession(self)
+            yield PersonResolverSession(self, story_id, overrides)
 
     async def _resolve(
         self,
@@ -97,6 +143,8 @@ class PersonResolver:
         allow_create: bool = False,
         confirmed_new: bool = False,
         exists_from: int | None = None,
+        story_id: str = "default",
+        overrides: dict[str, str] | None = None,
     ) -> PersonResolution:
         normalized_name = self._normalize_name(reference.name)
         if reference.reference_key and reference.reference_key in references:
@@ -111,6 +159,7 @@ class PersonResolver:
                 update = await self._store.update_person_clues(
                     existing.person_id, reference.sex, reference.birth_order,
                     reference.sibling_position, reference.sex_position,
+                    **_story_kwargs(story_id, self._store.update_person_clues),
                 )
                 if update.get("sex_conflict") or update.get("birth_order_conflict"):
                     return PersonResolution(
@@ -119,6 +168,40 @@ class PersonResolver:
                         reason="Message-local reference has conflicting identity clues",
                     )
             return existing
+
+        override_key = name_key(normalized_name)
+        # A confirmed user choice is authoritative even when extraction copied
+        # an existing Person UUID from context. The UUID identified the conflict
+        # candidate; it must not override "different person" after clarification.
+        if (overrides is not None and override_key in overrides
+                and not reference.defer_clue_update):
+            selected = overrides[override_key]
+            if selected == NEW_PERSON:
+                result = await self._create(
+                    reference, normalized_name, exists_from, story_id
+                )
+                if result.resolved:
+                    # Repeated references in this message reuse the one new Person.
+                    overrides[override_key] = result.person_id
+            else:
+                candidate = await self._store.get_person(
+                    selected, **_story_kwargs(story_id, self._store.get_person)
+                )
+                if candidate is None:
+                    result = PersonResolution(
+                        status=ResolutionStatus.NO_MATCH,
+                        reason="Selected Person no longer exists",
+                    )
+                else:
+                    result = await self._match(
+                        candidate, _without_conflicting_clues(candidate, reference),
+                        story_id,
+                    )
+            if reference.reference_key and result.resolved:
+                references[reference.reference_key] = (
+                    self._reference_name(normalized_name), result,
+                )
+            return result
 
         cache_key = (
             reference.reference_key or "",
@@ -144,7 +227,10 @@ class PersonResolver:
             return cached
 
         if reference.person_id:
-            candidate = await self._store.get_person(reference.person_id)
+            candidate = await self._store.get_person(
+                reference.person_id,
+                **_story_kwargs(story_id, self._store.get_person)
+            )
             if candidate is None:
                 result = PersonResolution(
                     status=ResolutionStatus.NO_MATCH,
@@ -159,7 +245,7 @@ class PersonResolver:
                     reason="Existing Person reference conflicts with known identity clues",
                 )
             else:
-                result = await self._match(candidate, reference)
+                result = await self._match(candidate, reference, story_id)
             cache[cache_key] = result
             if reference.reference_key and result.resolved:
                 references[reference.reference_key] = (
@@ -168,7 +254,9 @@ class PersonResolver:
             return result
 
         if confirmed_new:
-            result = await self._create(reference, normalized_name, exists_from)
+            result = await self._create(
+                reference, normalized_name, exists_from, story_id
+            )
             cache[cache_key] = result
             if reference.reference_key:
                 references[reference.reference_key] = (
@@ -179,7 +267,8 @@ class PersonResolver:
         named_candidates: list[dict] = []
         if normalized_name:
             named_candidates = await self._store.find_person_candidates(
-                normalized_name
+                normalized_name,
+                **_story_kwargs(story_id, self._store.find_person_candidates)
             )
             compatible = [
                 candidate
@@ -199,7 +288,7 @@ class PersonResolver:
                 if parent_matches:
                     compatible = parent_matches
             if len(compatible) == 1:
-                result = await self._match(compatible[0], reference)
+                result = await self._match(compatible[0], reference, story_id)
                 cache[cache_key] = result
                 if reference.reference_key:
                     references[reference.reference_key] = (
@@ -227,6 +316,9 @@ class PersonResolver:
                 list(reference.spouse_ids), list(reference.sibling_ids),
                 list(reference.child_ids), reference.sibling_position,
                 reference.sex_position, [], [],
+                **_story_kwargs(
+                    story_id, self._store.find_unnamed_person_candidates
+                ),
             )
             unnamed_candidates = [
                 candidate for candidate in unnamed_candidates
@@ -240,7 +332,9 @@ class PersonResolver:
                 unnamed_candidates, reference
             )
             if len(unnamed_candidates) == 1:
-                result = await self._match(unnamed_candidates[0], reference)
+                result = await self._match(
+                    unnamed_candidates[0], reference, story_id
+                )
                 cache[cache_key] = result
                 if reference.reference_key:
                     references[reference.reference_key] = (
@@ -262,7 +356,7 @@ class PersonResolver:
                         unnamed_candidates,
                         key=lambda candidate: candidate["person_id"],
                     )
-                    result = await self._match(selected, reference)
+                    result = await self._match(selected, reference, story_id)
                 else:
                     result = self._ambiguous(
                         unnamed_candidates,
@@ -278,7 +372,9 @@ class PersonResolver:
                 reason="Named candidates exist but conflict with known identity clues",
             )
         elif allow_create:
-            result = await self._create(reference, normalized_name, exists_from)
+            result = await self._create(
+                reference, normalized_name, exists_from, story_id
+            )
         else:
             result = PersonResolution(
                 status=ResolutionStatus.NO_MATCH,
@@ -297,6 +393,7 @@ class PersonResolver:
         reference: PersonReference,
         normalized_name: str | None,
         exists_from: int | None,
+        story_id: str,
     ) -> PersonResolution:
         person_id = str(self._uuid_factory())
         await self._store.add_character(
@@ -309,7 +406,8 @@ class PersonResolver:
                 sibling_position=reference.sibling_position,
                 sex_position=reference.sex_position,
                 exists_from=exists_from,
-            )
+            ),
+            **_story_kwargs(story_id, self._store.add_character),
         )
         return PersonResolution(
             status=ResolutionStatus.CREATED,
@@ -318,7 +416,7 @@ class PersonResolver:
         )
 
     async def _match(
-        self, candidate: dict, reference: PersonReference
+        self, candidate: dict, reference: PersonReference, story_id: str
     ) -> PersonResolution:
         person_id = candidate.get("person_id")
         if not person_id:
@@ -330,6 +428,7 @@ class PersonResolver:
             update = await self._store.update_person_clues(
                 person_id, reference.sex, reference.birth_order,
                 reference.sibling_position, reference.sex_position,
+                **_story_kwargs(story_id, self._store.update_person_clues),
             )
             if any(update.get(key) for key in (
                 "sex_conflict", "birth_order_conflict",
@@ -457,10 +556,7 @@ class PersonResolver:
 
     @staticmethod
     def _normalize_name(name: str | None) -> str | None:
-        if name is None:
-            return None
-        stripped = name.strip()
-        return stripped or None
+        return canonical_name(name)
 
     @staticmethod
     def _reference_name(name: str | None) -> str | None:
@@ -543,12 +639,21 @@ class PersonResolver:
 class PersonResolverSession:
     """Per-request cache and message-local reference map."""
 
-    def __init__(self, resolver: PersonResolver) -> None:
+    def __init__(
+        self, resolver: PersonResolver, story_id: str = "default",
+        overrides: dict[str, str] | None = None,
+    ) -> None:
         self._resolver = resolver
+        self.story_id = story_id
         self._cache: dict[tuple, PersonResolution] = {}
         self._references: dict[
             str, tuple[str | None, PersonResolution]
         ] = {}
+        self.overrides = {
+            name_key(name): value
+            for name, value in (overrides or {}).items()
+            if name_key(name)
+        }
 
     async def resolve(
         self,
@@ -565,6 +670,8 @@ class PersonResolverSession:
             allow_create=allow_create,
             confirmed_new=confirmed_new,
             exists_from=exists_from,
+            story_id=self.story_id,
+            overrides=self.overrides,
         )
 
     def allocate_person_id(self) -> str:

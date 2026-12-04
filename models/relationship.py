@@ -10,7 +10,7 @@ from uuid import UUID
 
 from pydantic import AliasChoices, BaseModel, Field, field_validator
 
-from models.enums import FamilyRelation, SocialRelation
+from models.enums import FamilyRelation, RelationshipCategory, SocialRelation
 
 
 class FamilyEdge(BaseModel):
@@ -101,3 +101,46 @@ class SocialEdge(BaseModel):
     def source(self) -> UUID | str:
         """Backwards-compatible accessor; the value is now a Person ID."""
         return self.source_id
+
+
+class RelationshipVersion(BaseModel):
+    """One immutable-identity, event-bounded relationship fact.
+
+    Validity is half-open: ``[valid_from_event_id, valid_to_event_id)``.
+    Event IDs are stable foreign keys; order keys are resolved only while
+    validating or querying an interval.
+    """
+
+    relationship_id: UUID
+    story_id: str
+    source_id: UUID
+    target_id: UUID | None = None
+    target_ref: str | None = None
+    target_kind: str = "person"
+    relation_type: str
+    relation_category: RelationshipCategory
+    valid_from_event_id: UUID
+    valid_to_event_id: UUID | None = None
+    source_utterance: str | None = None
+    provenance_event_id: UUID | None = None
+    last_corrected_at_event_id: UUID | None = None
+    legacy_relationship_type: str | None = None
+    legacy_element_id: str | None = None
+
+    @field_validator("target_kind")
+    @classmethod
+    def validate_target_kind(cls, value: str) -> str:
+        normalized = value.strip().lower()
+        if normalized not in {"person", "concept"}:
+            raise ValueError("target_kind must be person or concept")
+        return normalized
+
+    @field_validator("target_ref")
+    @classmethod
+    def normalize_target_ref(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("target_ref cannot be blank")
+        return normalized

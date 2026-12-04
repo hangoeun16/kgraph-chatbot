@@ -8,15 +8,42 @@ Replaces the old approach of prompting for raw JSON and manually parsing
 with string slicing (find('[') / find('{')).
 """
 
-from pydantic import BaseModel, Field
+import re
+
+from pydantic import BaseModel, Field, model_validator
 
 from models.enums import (
+    AttributeOperation,
     FamilyRelation,
     PairwiseOrder,
+    RelationshipOperation,
     RelativeOrder,
     Sex,
     SocialRelation,
 )
+
+
+# These are relationship-shaped keys, not personal attributes.  Keeping the
+# domain boundary here lets extraction reconciliation and graph application
+# enforce the same rule even when an LLM pass misclassifies a kinship fact.
+_FAMILY_RELATIONSHIP_ATTRIBUTE_KEYS = frozenset({
+    "parent", "parent of", "mother", "mother of", "father", "father of",
+    "child", "child of", "son", "son of", "daughter", "daughter of",
+    "spouse", "spouse of", "husband", "husband of", "wife", "wife of",
+    "sibling", "sibling of", "brother", "brother of", "sister", "sister of",
+    "grandparent", "grandparent of", "grandmother", "grandmother of",
+    "grandfather", "grandfather of", "grandchild", "grandchild of",
+    "granddaughter", "granddaughter of", "grandson", "grandson of",
+    "aunt", "aunt of", "uncle", "uncle of", "aunt or uncle of",
+    "niece", "niece of", "nephew", "nephew of", "niece or nephew of",
+    "cousin", "cousin of", "relative", "relative of", "related to",
+})
+
+
+def is_family_relationship_attribute_key(key: str) -> bool:
+    """Return whether an attribute key actually names a FAMILY edge type."""
+    normalized = re.sub(r"[\s_-]+", " ", key.strip().casefold())
+    return normalized in _FAMILY_RELATIONSHIP_ATTRIBUTE_KEYS
 
 # --- Family extraction ---
 
@@ -34,8 +61,19 @@ class ExtractedFamilyRelation(BaseModel):
     person1: str | None = None
     person2: str | None = None
     relation: FamilyRelation
-    person1_sex: Sex = Sex.UNKNOWN
-    person2_sex: Sex = Sex.UNKNOWN
+    source_text: str | None = Field(
+        default=None,
+        description="Verbatim user-message span supporting the relationship and its entailed endpoint clues",
+    )
+    generation_difference: int | None = Field(default=None, ge=-2, le=2)
+    person1_sex: Sex = Field(
+        default=Sex.UNKNOWN,
+        description="Sex explicitly stated or logically entailed for person1's semantic family role, never the nearest name",
+    )
+    person2_sex: Sex = Field(
+        default=Sex.UNKNOWN,
+        description="Sex explicitly stated or logically entailed for person2's semantic family role, never the nearest name",
+    )
     person1_reference_id: str | None = None
     person2_reference_id: str | None = None
     person1_is_distinct: bool = False
@@ -50,6 +88,34 @@ class ExtractedFamilyRelation(BaseModel):
     person2_sibling_position: RelativeOrder | None = None
     person1_sex_position: RelativeOrder | None = None
     person2_sex_position: RelativeOrder | None = None
+    operation: RelationshipOperation = RelationshipOperation.ADD
+    target_relationship_id: str | None = None
+    previous_relationship_id: str | None = None
+    corrected_valid_from_event_id: str | None = None
+    corrected_valid_to_event_id: str | None = None
+    clear_valid_to: bool = False
+
+    @model_validator(mode="after")
+    def normalize_generation_difference(self):
+        """The relationship enum, not an LLM integer, defines generation rank.
+
+        Do not let a swapped/malformed generation_difference silently send a
+        grandchild to the grandparent row of the family visualization.
+        """
+        offsets = {
+            FamilyRelation.PARENT_OF: 1,
+            FamilyRelation.CHILD_OF: -1,
+            FamilyRelation.SPOUSE_OF: 0,
+            FamilyRelation.SIBLING_OF: 0,
+            FamilyRelation.GRANDPARENT_OF: 2,
+            FamilyRelation.GRANDCHILD_OF: -2,
+            FamilyRelation.AUNT_OR_UNCLE_OF: 1,
+            FamilyRelation.NIECE_OR_NEPHEW_OF: -1,
+            FamilyRelation.COUSIN_OF: 0,
+            FamilyRelation.RELATED_TO: None,
+        }
+        self.generation_difference = offsets[self.relation]
+        return self
 
 
 class ExtractedChildReference(BaseModel):
@@ -78,6 +144,7 @@ class ExtractedChildCount(BaseModel):
 
     parents: list[str]
     count: int = Field(ge=0)
+    source_text: str | None = None  # Verbatim supporting user-message span
     children: list[ExtractedChildReference] = Field(default_factory=list)
     parent_reference_ids: list[str] = Field(default_factory=list)
 
@@ -192,6 +259,11 @@ class ExtractedAttribute(BaseModel):
     birth_order: int | None = None
     sibling_position: RelativeOrder | None = None
     sex_position: RelativeOrder | None = None
+    operation: AttributeOperation = AttributeOperation.ADD
+    target_fact_id: str | None = None
+    corrected_valid_from_event_id: str | None = None
+    corrected_valid_to_event_id: str | None = None
+    clear_valid_to: bool = False
 
 
 class AttributeExtractionResult(BaseModel):
@@ -225,6 +297,12 @@ class ExtractedSocialRelation(BaseModel):
     target_distinct_evidence: str | None = None
     person_existing_ref: str | None = None
     target_existing_ref: str | None = None
+    operation: RelationshipOperation = RelationshipOperation.ADD
+    target_relationship_id: str | None = None
+    previous_relationship_id: str | None = None
+    corrected_valid_from_event_id: str | None = None
+    corrected_valid_to_event_id: str | None = None
+    clear_valid_to: bool = False
 
 
 class SocialExtractionResult(BaseModel):

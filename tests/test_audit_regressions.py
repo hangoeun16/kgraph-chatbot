@@ -12,6 +12,7 @@ from models.enums import FamilyRelation, Sex
 from models.extraction import (
     AttributeExtractionResult,
     ExtractedAttribute,
+    ExtractedFamilyRelation,
     ExtractedChildCount,
     ExtractedChildNaming,
     ExtractedChildReference,
@@ -68,21 +69,165 @@ def test_distinct_same_name_people_flow_through_message_local_references():
     asyncio.run(scenario())
 
 
-def test_unverified_llm_distinct_claim_is_rejected():
+def test_unverified_llm_distinct_claim_does_not_block_normal_identity_resolution():
     async def scenario():
         store = FakeGraphStore()
         applier = GraphApplier(store, FakeTimeline(), _resolver(store))
-        result = await applier.apply_attributes(
+        first = await applier.apply_attributes(
+            AttributeExtractionResult(attributes=[ExtractedAttribute(
+                person="Alex", person_reference_id="alex_1",
+                key="occupation", value="pilot",
+            )]), message="Alex is a pilot.",
+        )
+        assert first.applied
+        alex_id = next(iter(store.people))
+        second = await applier.apply_attributes(
             AttributeExtractionResult(attributes=[ExtractedAttribute(
                 person="Alex", person_reference_id="alex_2",
                 person_is_distinct=True,
                 person_distinct_evidence="another Alex",
                 key="occupation", value="baker",
-            )]),
-            message="Alex is a baker.",
+            )]), message="Alex is a baker.",
         )
+        assert second.applied
+        assert not second.skipped
+        assert list(store.people) == [alex_id]
+        assert store.attributes[alex_id]["occupation"] == "baker"
+
+    asyncio.run(scenario())
+
+
+def test_bare_unsubstantiated_distinct_flags_do_not_drop_relationship():
+    async def scenario():
+        store = FakeGraphStore()
+        applier = GraphApplier(store, FakeTimeline(), _resolver(store))
+        result = await applier.apply_family(FamilyExtractionResult(
+            relationships=[ExtractedFamilyRelation(
+                person1="Linda",
+                person2="Jake",
+                relation=FamilyRelation.SPOUSE_OF,
+                person1_reference_id="person_1",
+                person2_reference_id="person_2",
+                person1_is_distinct=True,
+                person2_is_distinct=True,
+            )]
+        ), message="linda and jake is married")
+
+        assert len(store.people) == 2
+        assert len(store.family_edges) == 1
+        assert next(iter(store.family_edges))[2] == "spouse_of"
+        assert not result.skipped
+
+    asyncio.run(scenario())
+
+
+def test_named_spouse_relationship_suppresses_redundant_marital_attributes():
+    async def scenario():
+        store = FakeGraphStore()
+        applier = GraphApplier(store, FakeTimeline(), _resolver(store))
+        result = await applier.apply_all(
+            FamilyExtractionResult(relationships=[ExtractedFamilyRelation(
+                person1="Linda",
+                person2="Jake",
+                relation=FamilyRelation.SPOUSE_OF,
+                person1_reference_id="person_1",
+                person2_reference_id="person_2",
+            )]),
+            AttributeExtractionResult(attributes=[
+                ExtractedAttribute(
+                    person="Linda", person_reference_id="person_1",
+                    key="marital_status", value="married",
+                ),
+                ExtractedAttribute(
+                    person="Jake", person_reference_id="person_2",
+                    key="marital status", value="married",
+                ),
+            ]),
+            SocialExtractionResult(),
+            message="Linda and Jake are married.",
+        )
+
+        assert len(store.family_edges) == 1
+        assert not any(store.attributes.values())
+        assert [operation.kind for operation in result.applied] == [
+            "family_relationship"
+        ]
+
+    asyncio.run(scenario())
+
+
+def test_family_role_sex_suppresses_redundant_attribute_extraction():
+    async def scenario():
+        store = FakeGraphStore()
+        applier = GraphApplier(store, FakeTimeline(), _resolver(store))
+        result = await applier.apply_all(
+            FamilyExtractionResult(relationships=[ExtractedFamilyRelation(
+                person1="Kim", person2="Bob",
+                relation=FamilyRelation.CHILD_OF,
+                person1_sex=Sex.MALE,
+                person1_reference_id="family_person_1",
+                person2_reference_id="family_person_2",
+            )]),
+            AttributeExtractionResult(attributes=[ExtractedAttribute(
+                person="Kim", person_reference_id="person:copied-context-ref",
+                key="sex", value="male", sex=Sex.MALE,
+                parent_names=["Bob"],
+            )]),
+            SocialExtractionResult(),
+            message="Kim is Bob's son.",
+        )
+
+        kim = next(
+            person for person in store.people.values()
+            if person["name"] == "Kim"
+        )
+        assert kim["sex"] == Sex.MALE.value
+        assert [operation.kind for operation in result.applied] == [
+            "family_relationship"
+        ]
+        assert not result.skipped and not result.ambiguous
+
+    asyncio.run(scenario())
+
+
+def test_unspecified_partner_marital_status_remains_an_attribute():
+    async def scenario():
+        store = FakeGraphStore()
+        applier = GraphApplier(store, FakeTimeline(), _resolver(store))
+        await applier.apply_all(
+            FamilyExtractionResult(),
+            AttributeExtractionResult(attributes=[ExtractedAttribute(
+                person="Linda", person_reference_id="person_1",
+                key="marital_status", value="married",
+            )]),
+            SocialExtractionResult(),
+            message="Linda is married.",
+        )
+
+        assert not store.family_edges
+        person_id = next(iter(store.people))
+        assert store.attributes[person_id]["marital_status"] == "married"
+
+    asyncio.run(scenario())
+
+
+def test_family_relationship_key_is_never_persisted_as_an_attribute():
+    async def scenario():
+        store = FakeGraphStore()
+        applier = GraphApplier(store, FakeTimeline(), _resolver(store))
+        result = await applier.apply_all(
+            FamilyExtractionResult(),
+            AttributeExtractionResult(attributes=[ExtractedAttribute(
+                person="Kim", person_reference_id="person_1",
+                key="grandparent_of", value="Jin",
+            )]),
+            SocialExtractionResult(),
+            message="Kim is Jin's grandmother.",
+        )
+
         assert not store.people
-        assert result.skipped
+        assert not store.attributes
+        assert not result.applied
 
     asyncio.run(scenario())
 

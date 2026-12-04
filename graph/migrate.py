@@ -18,13 +18,25 @@ async def main() -> None:
     )
     await store.connect()
     try:
-        result = await store.migrate_person_ids()
+        people = await store.migrate_person_ids()
+        timeline = await store.migrate_timeline_events()
+        attributes = await store.migrate_attribute_versions()
+        relationships = await store.migrate_relationship_versions()
     finally:
         await store.close()
 
     print(
-        f"Person ID migration complete: {result['assigned']} assigned, "
-        f"{result['person_count']} Persons verified."
+        f"Person ID migration complete: {people['assigned']} assigned, "
+        f"{people['person_count']} Persons verified. Timeline migration: "
+        f"{timeline['assigned_ids']} event IDs and "
+        f"{timeline['assigned_keys']} order keys assigned across "
+        f"{timeline['event_count']} events. AttributeVersion migration: "
+        f"{attributes['migrated']} migrated, "
+        f"{attributes['deduplicated']} deduplicated, "
+        f"{attributes['unresolved']} unresolved."
+        f" RelationshipVersion migration: {relationships['migrated']} migrated, "
+        f"{relationships['deduplicated']} deduplicated, "
+        f"{relationships['unresolved']} unresolved."
     )
 
 

@@ -2,6 +2,7 @@ from collections import defaultdict
 
 from graph.store import _canonical_family_edge
 from models.enums import Sex
+from models.character import names_partially_match
 
 
 class FakeGraphStore:
@@ -85,6 +86,17 @@ class FakeGraphStore:
             for person in self.people.values()
             if person.get("name_lower") == lowered
             or lowered in {alias.lower() for alias in person.get("aliases", [])}
+        ]
+
+    async def find_partial_name_candidates(self, name: str):
+        return [
+            self._with_parents(person)
+            for person in self.people.values()
+            if any(
+                names_partially_match(name, known)
+                for known in (person.get("name"), *(person.get("aliases") or []))
+                if known
+            )
         ]
 
     async def find_unnamed_person_candidates(
@@ -275,7 +287,9 @@ class FakeGraphStore:
         source, target, relation = _canonical_family_edge(
             edge.source_id, edge.target_id, edge.relation
         )
-        if relation.value in {"spouse_of", "sibling_of"}:
+        if relation.value in {
+            "spouse_of", "sibling_of", "cousin_of", "related_to",
+        }:
             existing = next(
                 (
                     item for item in self.family_edges

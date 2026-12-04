@@ -1,9 +1,4 @@
-"""Enumerations for the knowledge graph domain.
-
-Family relation types are inspired by the FHKB (Family History Knowledge Base)
-ontology design: only base relations are stored explicitly, and higher-order
-relations (grandparent, uncle, cousin, etc.) are inferred via graph traversal.
-"""
+"""Enumerations for the knowledge graph domain."""
 
 from enum import Enum
 
@@ -39,17 +34,23 @@ class PairwiseOrder(str, Enum):
 
 
 class FamilyRelation(str, Enum):
-    """Base family relations stored as graph edges.
+    """Supported explicit family relations stored as graph edges.
 
-    Following the FHKB principle, only these four primitive relations are
-    persisted. All other kin relations (grandparent, uncle, cousin, etc.)
-    are derived through Cypher path queries at retrieval time.
+    Higher-order relations may also be inferred from a sufficiently complete
+    graph, but an explicit statement is preserved directly when its
+    intermediate relatives are unknown.
     """
 
     PARENT_OF = "parent_of"
     CHILD_OF = "child_of"
     SPOUSE_OF = "spouse_of"
     SIBLING_OF = "sibling_of"
+    GRANDPARENT_OF = "grandparent_of"
+    GRANDCHILD_OF = "grandchild_of"
+    AUNT_OR_UNCLE_OF = "aunt_or_uncle_of"
+    NIECE_OR_NEPHEW_OF = "niece_or_nephew_of"
+    COUSIN_OF = "cousin_of"
+    RELATED_TO = "related_to"
 
 
 class SocialRelation(str, Enum):
@@ -63,3 +64,35 @@ class SocialRelation(str, Enum):
     WORKS_WITH = "works_with"
     OWNS = "owns"
     WANTS = "wants"
+
+
+class AttributeCardinality(str, Enum):
+    """Whether values for one Person/key may coexist at a story position."""
+
+    SINGLE = "single"
+    MULTI = "multi"
+
+
+class AttributeOperation(str, Enum):
+    """Intent of an extracted temporal Attribute mutation."""
+
+    ADD = "add"
+    CHANGE = "change"
+    CORRECT = "correct"
+    END = "end"
+
+
+class RelationshipCategory(str, Enum):
+    """Stable category of a versioned relationship fact."""
+
+    FAMILY = "family"
+    SOCIAL = "social"
+
+
+class RelationshipOperation(str, Enum):
+    """Intent of an extracted temporal relationship mutation."""
+
+    ADD = "add"
+    CHANGE = "change"
+    CORRECT = "correct"
+    END = "end"

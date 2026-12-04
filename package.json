@@ -1,0 +1,19 @@
+{
+  "name": "kgraph-character-map",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "build:frontend": "esbuild static/js/character-map.js --bundle --minify --format=iife --global-name=CharacterMap --target=es2020 --outfile=static/js/character-map.bundle.js",
+    "check:frontend": "npm run build:frontend && node --check static/js/chat.js && node --check static/js/character-map.js",
+    "test:frontend": "node --test tests/frontend/*.test.js"
+  },
+  "dependencies": {
+    "d3": "7.9.0",
+    "elkjs": "0.10.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "jsdom": "26.1.0"
+  }
+}

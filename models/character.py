@@ -5,11 +5,48 @@ allowing the system to filter out characters who haven't been born yet
 or are otherwise absent at a given point in the story.
 """
 
+import re
 from uuid import UUID
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
 
-from models.enums import RelativeOrder, Sex
+from models.enums import AttributeCardinality, RelativeOrder, Sex
+
+
+_NAME_SEPARATORS = re.compile(r"([\s\-'’]+)")
+
+
+def canonical_name(name: str | None) -> str | None:
+    """Normalize display capitalization without erasing internal capitals."""
+    if name is None:
+        return None
+    collapsed = " ".join(name.split())
+    if not collapsed:
+        return None
+    chunks = []
+    for piece in _NAME_SEPARATORS.split(collapsed):
+        if not piece or _NAME_SEPARATORS.fullmatch(piece):
+            chunks.append(piece)
+        elif piece.islower() or piece.isupper():
+            chunks.append(piece[:1].upper() + piece[1:].lower())
+        else:
+            chunks.append(piece[:1].upper() + piece[1:])
+    return "".join(chunks)
+
+
+def name_key(name: str | None) -> str | None:
+    normalized = canonical_name(name)
+    return normalized.casefold() if normalized else None
+
+
+def names_partially_match(first: str | None, second: str | None) -> bool:
+    """Exact word-prefix only: Kim / Kim Lee, not Kim Lee / Kim Park."""
+    a = (name_key(first) or "").split()
+    b = (name_key(second) or "").split()
+    if not a or not b or a == b:
+        return False
+    short, long = sorted((a, b), key=len)
+    return long[:len(short)] == short
 
 
 class Character(BaseModel):
@@ -41,12 +78,17 @@ class Character(BaseModel):
     exists_from: int | None = None
     exists_until: int | None = None
 
+    @field_validator("name")
+    @classmethod
+    def _capitalize_name(cls, value: str | None) -> str | None:
+        return canonical_name(value)
+
 
 class CharacterAttribute(BaseModel):
-    """A time-aware attribute attached to a character.
+    """Legacy integer-bounded attribute retained for migration compatibility.
 
-    Attributes can change across the timeline. For example, a character's
-    occupation might differ between their youth and adulthood.
+    New production writes use :class:`AttributeVersion`. This model remains
+    available so Phase 1 callers and legacy migration fixtures are not broken.
 
     Attributes:
         key: Attribute name (e.g. "age", "occupation", "personality").
@@ -59,3 +101,24 @@ class CharacterAttribute(BaseModel):
     value: str
     valid_from: int | None = None
     valid_until: int | None = None
+
+
+class AttributeVersion(BaseModel):
+    """One immutable-identity, event-bounded version of a Person attribute.
+
+    Validity is half-open: ``[valid_from_event_id, valid_to_event_id)``.
+    Event order is resolved through TimelineEvent nodes at query time, so an
+    order-key rebalance never changes the interval's identity or meaning.
+    """
+
+    fact_id: UUID
+    person_id: UUID
+    key: str
+    value: str
+    valid_from_event_id: UUID
+    valid_to_event_id: UUID | None = None
+    cardinality: AttributeCardinality
+    provenance_event_id: UUID | None = None
+    source_utterance: str = ""
+    last_corrected_at_event_id: UUID | None = None
+    correction_utterances: list[str] = Field(default_factory=list)

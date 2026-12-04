@@ -18,6 +18,20 @@ class StreamEventType(str, Enum):
     REJECTED = "rejected"
     ERROR = "error"
     AMBIGUITY = "ambiguity"
+    STATE_CHANGED = "state_changed"
+
+
+class StateChangeType(str, Enum):
+    """Committed changes that can alter the Character Map snapshot."""
+
+    NAVIGATION = "navigation"
+    TIMELINE_EVENT = "timeline_event"
+    FAMILY_RELATIONSHIP = "family_relationship"
+    PERSON_CREATED = "person_created"
+    PERSON_IDENTITY = "person_identity"
+    PERSON_MERGED = "person_merged"
+    CLEAR = "clear"
+    RECOVERY = "recovery"
 
 
 class StreamEvent(BaseModel):
@@ -32,6 +46,28 @@ class StreamEvent(BaseModel):
 
     type: StreamEventType
     content: str = ""
+    story_id: str | None = None
+    active_event_id: str | None = None
+    state_revision: int | None = None
+    change_type: StateChangeType | None = None
+
+    @classmethod
+    def state_changed(
+        cls,
+        *,
+        story_id: str,
+        active_event_id: str | None,
+        state_revision: int,
+        change_type: StateChangeType,
+    ) -> "StreamEvent":
+        """Build a structured notification from committed database state."""
+        return cls(
+            type=StreamEventType.STATE_CHANGED,
+            story_id=story_id,
+            active_event_id=active_event_id,
+            state_revision=state_revision,
+            change_type=change_type,
+        )
 
 
 class ModerationResult(BaseModel):

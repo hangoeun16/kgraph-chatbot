@@ -6,7 +6,7 @@ import pytest
 
 from graph.resolver import PersonResolver
 from graph.store import GraphMutationError, GraphStore
-from models.character import Character, CharacterAttribute
+from models.character import Character, CharacterAttribute, canonical_name
 from models.enums import FamilyRelation, RelativeOrder, Sex, SocialRelation
 from models.extraction import (
     ExtractedChildCount,
@@ -229,7 +229,7 @@ def test_real_neo4j_placeholder_naming_and_order_persistence():
             ))
             assert naming.applied
             persisted = await store.get_person(daughter["person_id"])
-            assert persisted["name"] == f"Emma-{token}"
+            assert persisted["name"] == canonical_name(f"Emma-{token}")
             assert persisted["sex"] == Sex.FEMALE.value
             assert persisted["birth_order"] == 1
             assert persisted["sibling_position"] == RelativeOrder.ELDEST.value
