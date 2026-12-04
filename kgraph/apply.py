@@ -92,6 +92,19 @@ def _resolve_people(s, extraction, overrides, attr_choices, summary):
 
     s.people.update(view.people)
     s.people.update((person.id, person) for person in creations.values())
+    for mention in (*mentions.values(), *extraction.namings):
+        key = name_key(mention.name)
+        person_id = overrides.get(key)
+        if person_id not in s.people or ids[key] != person_id:
+            continue
+        person = s.people[person_id]
+        if identity.names_partially_match(mention.name, person.name):
+            incoming = canonical_name(mention.name)
+            shorter, longer = sorted((person.name, incoming), key=lambda n: len(name_key(n)))
+            person.name = longer
+            if not any(name_key(alias) == name_key(shorter) for alias in person.aliases):
+                person.aliases.append(shorter)
+            summary.append(f"{longer} is also known as {shorter}")
     return ids
 
 
