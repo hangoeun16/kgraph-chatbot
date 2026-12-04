@@ -1,0 +1,152 @@
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Literal
+
+from . import identity, timeline
+from .identity import Ask, Mention, canonical_name, name_key
+from .model import FamilyFact, Person, Story, new_id
+from .schema import Extraction
+
+
+@dataclass
+class Plan:
+    story: Story
+    summary: list[str]
+
+
+@dataclass
+class Question:
+    kind: Literal["ambiguous", "same_name_conflict", "partial_name", "attr_conflict"]
+    name: str
+    candidate_ids: tuple[str, ...]
+    extraction: Extraction
+    overrides: dict
+    attr_choices: dict
+    person_id: str | None = None
+    key: str | None = None
+    old: str | None = None
+    new: str | None = None
+
+
+def _mentions(extraction):
+    for item in extraction.family:
+        yield Mention(item.a, item.a_sex)
+        yield Mention(item.b, item.b_sex)
+    for item in (*extraction.children, *extraction.namings):
+        for parent in item.parents:
+            yield Mention(parent)
+    for item in extraction.attributes:
+        yield Mention(item.person)
+
+
+def _resolve_people(s, extraction, overrides, attr_choices, summary):
+    mentions = {}
+    for mention in _mentions(extraction):
+        key = name_key(mention.name)
+        if key not in mentions or mentions[key].sex == "unknown":
+            mentions[key] = mention
+
+    ids = {}
+    creations = {}
+    view = replace(s, people=s.people.copy())
+
+    def question(ask):
+        return Question(ask.kind, ask.name, ask.candidate_ids, extraction, overrides, attr_choices)
+
+    def new_person(key, mention):
+        if key not in creations:
+            creations[key] = Person(name=canonical_name(mention.name), sex=mention.sex,
+                                    exists_from=s.cursor)
+        return creations[key]
+
+    for key, mention in mentions.items():
+        decision = identity.resolve(s, mention, overrides)
+        if isinstance(decision, Ask):
+            return question(decision)
+        if isinstance(decision, identity.Create):
+            ids[key] = new_person(key, mention).id
+        else:
+            ids[key] = decision.person_id
+
+    for item in extraction.namings:
+        key = name_key(item.name)
+        parents = tuple(ids[name_key(parent)] for parent in item.parents)
+        mention = Mention(item.name, item.sex, item.birth_order, parents)
+        decision = identity.resolve(view, mention, overrides)
+        if isinstance(decision, Ask):
+            return question(decision)
+        if isinstance(decision, identity.Create):
+            person = new_person(key, mention)
+        else:
+            person = view.people[decision.person_id]
+            if key in creations and creations[key].id != person.id:
+                del creations[key]
+        if person.name is None or person is creations.get(key):
+            person = replace(person, name=canonical_name(item.name),
+                             sex=item.sex if person.sex == "unknown" else person.sex)
+            summary.append(f"Named {person.name}")
+            if key in creations:
+                creations[key] = person
+        ids[key] = person.id
+        view.people[person.id] = person
+
+    s.people.update(view.people)
+    s.people.update((person.id, person) for person in creations.values())
+    return ids
+
+
+def plan(story: Story, extraction: Extraction, overrides=None, attr_choices=None) -> Plan | Question:
+    s = story.copy()
+    action = extraction.time_action
+    if action.kind == "go_to_event":
+        timeline.go_to(s, action.event_id)
+    elif action.kind == "new_later_event":
+        timeline.append_event(s, action.label or extraction.event_label or "update")
+
+    if not any((extraction.family, extraction.children, extraction.namings, extraction.attributes)):
+        return Plan(s, [])
+    if action.kind != "new_later_event" and timeline.is_at_latest(s):
+        timeline.append_event(s, extraction.event_label or "update")
+
+    summary = []
+    ids = _resolve_people(s, extraction, overrides or {}, attr_choices or {}, summary)
+    if isinstance(ids, Question):
+        return ids
+
+    for item in extraction.family:
+        a = s.people[ids[name_key(item.a)]]
+        b = s.people[ids[name_key(item.b)]]
+        if a.sex == "unknown":
+            a.sex = item.a_sex
+        if b.sex == "unknown":
+            b.sex = item.b_sex
+        kind = item.relation
+        if kind == "child_of":
+            a, b, kind = b, a, "parent_of"
+        if not s.has_family(kind, a.id, b.id):
+            s.family.append(FamilyFact(new_id(), kind, a.id, b.id, s.cursor))
+            summary.append(f"{a.name} {kind} {b.name}")
+
+    for item in extraction.children:
+        parents = {ids[name_key(parent)] for parent in item.parents}
+        parents_of = {}
+        for f in timeline.visible_family(s, s.cursor):
+            if f.kind == "parent_of":
+                parents_of.setdefault(f.b, set()).add(f.a)
+        shared = [child for child, known in parents_of.items() if parents <= known]
+        missing = item.count - len(shared)
+        if missing <= 0:
+            continue
+        highest = max((s.people[child].birth_order or 0 for child in shared), default=0)
+        for order in range(highest + 1, highest + missing + 1):
+            child = Person(birth_order=order, exists_from=s.cursor)
+            s.people[child.id] = child
+            for parent in sorted(parents):
+                s.family.append(FamilyFact(new_id(), "parent_of", parent, child.id, s.cursor))
+        summary.append(f"{', '.join(item.parents)} added {missing} children")
+    return Plan(s, summary)
+
+
+def commit(store_path: str | Path, plan: Plan) -> Story:
+    plan.story.save(store_path)
+    return plan.story
