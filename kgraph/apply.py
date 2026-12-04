@@ -4,7 +4,7 @@ from typing import Literal
 
 from . import identity, timeline
 from .identity import Ask, Mention, canonical_name, name_key
-from .model import FamilyFact, Person, Story, new_id
+from .model import AttrFact, FamilyFact, Person, Story, new_id
 from .schema import Extraction
 
 
@@ -105,11 +105,15 @@ def plan(story: Story, extraction: Extraction, overrides=None, attr_choices=None
 
     if not any((extraction.family, extraction.children, extraction.namings, extraction.attributes)):
         return Plan(s, [])
+    appended = False
     if action.kind != "new_later_event" and timeline.is_at_latest(s):
         timeline.append_event(s, extraction.event_label or "update")
+        appended = True
 
     summary = []
-    ids = _resolve_people(s, extraction, overrides or {}, attr_choices or {}, summary)
+    overrides = overrides or {}
+    attr_choices = attr_choices or {}
+    ids = _resolve_people(s, extraction, overrides, attr_choices, summary)
     if isinstance(ids, Question):
         return ids
 
@@ -144,6 +148,34 @@ def plan(story: Story, extraction: Extraction, overrides=None, attr_choices=None
             for parent in sorted(parents):
                 s.family.append(FamilyFact(new_id(), "parent_of", parent, child.id, s.cursor))
         summary.append(f"{', '.join(item.parents)} added {missing} children")
+    for item in extraction.attributes:
+        person = s.people[ids[name_key(item.person)]]
+        key = item.key.strip().casefold()
+        value = item.value.strip()
+        history = [f for f in s.attrs if f.person == person.id and f.key == key]
+        current = next((f for f in history if timeline.is_visible(f, s.cursor)), None)
+        if current is None:
+            end = min((f.valid_from for f in history if f.valid_from > s.cursor), default=None)
+        else:
+            if current.value == value:
+                continue
+            if action.kind != "new_later_event":
+                choice = attr_choices.get((person.id, key))
+                if choice == "correct":
+                    current.value = value
+                    summary.append(f"{person.name} {key} = {value}")
+                    continue
+                if choice != "changed":
+                    return Question("attr_conflict", person.name, (), extraction, overrides,
+                                    attr_choices, person_id=person.id, key=key,
+                                    old=current.value, new=value)
+            end = current.valid_to
+            current.valid_to = s.cursor
+        s.attrs.append(AttrFact(new_id(), person.id, key, value, s.cursor, end))
+        summary.append(f"{person.name} {key} = {value}")
+    if appended and not summary:
+        s.events.pop()
+        s.cursor = s.events[-1].id
     return Plan(s, summary)
 
 
