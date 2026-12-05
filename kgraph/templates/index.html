@@ -371,153 +371,169 @@
             }
         };
 
-        function treeModel(data) {
-            const people = new Map(data.nodes.map(p => [p.id, p]));
-            const partners = new Map(data.nodes.map(p => [p.id, []]));
-            for (const [a, b] of data.spouses) {
-                partners.get(a).push(b);
-                partners.get(b).push(a);
-            }
-            const ordered = [];
-            const placed = new Set();
-            function place(id) {
-                if (placed.has(id)) return;
-                placed.add(id);
-                ordered.push(people.get(id));
-                for (const partner of partners.get(id)) {
-                    if (people.get(partner).generation === people.get(id).generation) place(partner);
+        const cardWidth = 140, cardHeight = 44, cardGap = 22;
+
+        function orderRow(ids, partners, families) {
+            // Start with ELK order, grouping spouses who share this generation.
+            const groupOf = new Map();
+            const groups = [];
+            const members = new Set(ids);
+            for (const id of ids) {
+                if (groupOf.has(id)) continue;
+                const group = [];
+                groups.push(group);
+                const stack = [id];
+                while (stack.length) {
+                    const member = stack.pop();
+                    if (groupOf.has(member)) continue;
+                    groupOf.set(member, group);
+                    for (const partner of partners.get(member)) {
+                        if (members.has(partner)) stack.push(partner);
+                    }
                 }
             }
-            for (const j of data.junctions) j.children.forEach(place);
-            data.nodes.forEach(p => place(p.id));
+            ids.forEach(id => groupOf.get(id).push(id));
 
-            const children = ordered.map(p => layoutNode(p, p.component, 2 * p.generation, 120, 40));
-            const edges = [];
-            function edge(from, to, label) {
-                edges.push({id: 'edge:' + edges.length, sources: [from], targets: [to], label});
+            // Apply each birth-order constraint both within and between spouse groups.
+            const before = new Map();
+            function precedes(a, b) {
+                if (!before.has(b)) before.set(b, new Set());
+                before.get(b).add(a);
             }
-            for (const j of data.junctions) {
-                const member = j.parents[0] ?? j.children[0];
-                children.push(layoutNode(j, people.get(member).component, 2 * j.generation + 1, 8, 8));
-                j.parents.forEach(p => edge(p, j.id));
-                j.children.forEach(p => edge(j.id, p));
+            for (const family of families) {
+                const children = family.children.filter(id => members.has(id));
+                for (let i = 1; i < children.length; i++) {
+                    const a = children[i - 1], b = children[i];
+                    precedes(a, b);
+                    if (groupOf.get(a) !== groupOf.get(b)) precedes(groupOf.get(a), groupOf.get(b));
+                }
             }
-            for (const link of data.relation_links) {
-                if (link.offset > 0) edge(link.from, link.to, link.label);
+            function ordered(items) {
+                const pending = new Set(items);
+                const result = [];
+                while (pending.size) {
+                    const next = [...pending].find(item =>
+                        ![...(before.get(item) ?? [])].some(other => pending.has(other)));
+                    if (next === undefined) return null;
+                    result.push(next);
+                    pending.delete(next);
+                }
+                return result;
             }
-            children.sort((a, b) => a.component - b.component || a.row - b.row);
-            return {id: 'tree', children, edges, layoutOptions: {
-                'elk.algorithm': 'layered', 'elk.direction': 'DOWN',
-                'elk.partitioning.activate': 'true', 'elk.separateConnectedComponents': 'true',
-                'elk.layered.considerModelOrder.strategy': 'NODES_AND_EDGES'
-            }};
+            const blocks = ordered(groups);
+            return blocks ? blocks.flatMap(group => ordered(group)) : ordered(ids);
         }
 
-        function layoutNode(item, component, row, width, height) {
-            return {id: item.id, item, component, row, width, height,
-                layoutOptions: {'elk.partitioning.partition': row}};
-        }
-
-        function treePositions(layout, model) {
-            const original = new Map(layout.children.map(n => [n.id, n]));
-            const positioned = new Map();
+        async function treePositions(data) {
+            const positions = new Map();
             let left = 0;
-            for (const family of d3.group(model.children, n => n.component).values()) {
-                const origin = d3.min(family, n => original.get(n.id).x);
-                let right = left;
-                for (const row of d3.group(family, n => n.row).values()) {
-                    // Keep ELK's horizontal slots, enforcing model order and readable spacing.
-                    const slots = row.map(n => original.get(n.id).x).sort((a, b) => a - b);
-                    let next = left;
-                    row.forEach((node, i) => {
-                        const x = Math.max(left + slots[i] - origin, next);
-                        const y = node.row * 62 - node.height / 2;
-                        const old = original.get(node.id);
-                        positioned.set(node.id, {...node, x, y, dx: x - old.x, dy: y - old.y});
-                        right = Math.max(right, x + node.width);
-                        next = x + node.width + 44;
+            for (const people of d3.group(data.nodes, p => p.component).values()) {
+                const partners = new Map(people.map(p => [p.id, []]));
+                const junctions = data.junctions.filter(j => partners.has(j.parents[0] ?? j.children[0]));
+                const families = junctions.filter(j => j.kind === 'parents');
+                for (const [a, b] of data.spouses) {
+                    if (partners.has(a)) {
+                        partners.get(a).push(b);
+                        partners.get(b).push(a);
+                    }
+                }
+                function node(id, row, width, height) {
+                    return {id, width, height, layoutOptions: {'elk.partitioning.partition': row + 2}};
+                }
+                const children = people.map(p => node(p.id, 2 * p.generation, cardWidth, cardHeight));
+                const edges = [];
+                function edge(a, b) {
+                    edges.push({id: 'edge:' + edges.length, sources: [a], targets: [b]});
+                }
+                for (const j of junctions) {
+                    children.push(node(j.id, 2 * j.generation + 1, 8, 8));
+                    j.parents.forEach(id => edge(id, j.id));
+                    j.children.forEach(id => edge(j.id, id));
+                }
+                for (const link of data.relation_links) {
+                    if (partners.has(link.from) && link.offset > 0) edge(link.from, link.to);
+                }
+                const layout = await treeLayoutEngine.layout({id: 'tree', children, edges, layoutOptions: {
+                    'elk.algorithm': 'layered', 'elk.direction': 'DOWN', 'elk.partitioning.activate': 'true',
+                    'elk.separateConnectedComponents': 'true',
+                    'elk.layered.considerModelOrder.strategy': 'NODES_AND_EDGES'
+                }});
+                const elkX = new Map(layout.children.map(n => [n.id, n.x]));
+                const rows = d3.group(people, p => p.generation);
+                const rowWidth = count => count * cardWidth + (count - 1) * cardGap;
+                const width = d3.max(rows.values(), row => rowWidth(row.length));
+                for (const [generation, row] of rows) {
+                    row.sort((a, b) => elkX.get(a.id) - elkX.get(b.id));
+                    const start = left + (width - rowWidth(row.length)) / 2;
+                    orderRow(row.map(p => p.id), partners, families).forEach((id, i) => {
+                        positions.set(id, {x: start + i * (cardWidth + cardGap), y: generation * (cardHeight + 72)});
                     });
                 }
-                left = right + 100;
+                left += width + 60;
             }
-            return positioned;
+            return positions;
         }
 
-        function drawTree(data, model, layout) {
-            const nodes = treePositions(layout, model);
+        function drawTree(data, nodes) {
             const svg = d3.select(area).append('svg').attr('aria-label', 'Family tree');
             const scene = svg.append('g');
             const wires = scene.append('g');
+            const cards = scene.append('g');
             const labels = scene.append('g');
-            const line = d3.line().x(p => p.x).y(p => p.y);
-            function wire(points, label) {
-                const path = wires.append('path').attr('d', line(points)).classed('relation', !!label);
-                if (label) {
-                    const route = path.node();
-                    const mid = route.getPointAtLength(route.getTotalLength() / 2);
-                    labels.append('text').attr('class', 'kin-label').attr('x', mid.x)
-                        .attr('y', mid.y - 5).text(label);
-                }
+            const center = p => p.x + cardWidth / 2;
+            function wire(path, relation = false) {
+                wires.append('path').attr('d', path).classed('relation', relation);
             }
-
-            for (const edge of layout.edges) {
-                const source = nodes.get(edge.sources[0]);
-                const target = nodes.get(edge.targets[0]);
-                for (const section of edge.sections ?? []) {
-                    // Carry each routed section along when its endpoints move to their story rows.
-                    const points = [section.startPoint, ...(section.bendPoints ?? []), section.endPoint];
-                    let length = 0;
-                    const distances = points.map((p, i) => {
-                        if (i) length += Math.hypot(p.x - points[i-1].x, p.y - points[i-1].y);
-                        return length;
-                    });
-                    const route = points.map((p, i) => {
-                        const t = length ? distances[i] / length : i / (points.length - 1);
-                        return {x: p.x + source.dx * (1-t) + target.dx * t,
-                                y: p.y + source.dy * (1-t) + target.dy * t};
-                    });
-                    // Join the ELK ports at the center, including junctions drawn without a dot.
-                    if (source.item.kind) route.unshift(center(source));
-                    if (target.item.kind) route.push(center(target));
-                    wire(route, edge.label);
-                }
+            function label(text, x, y) {
+                labels.append('text').attr('class', 'kin-label').attr('x', x).attr('y', y - 5).text(text);
             }
-            function center(node) {
-                return {x: node.x + node.width / 2, y: node.y + node.height / 2};
+            function horizontal(a, b, link) {
+                const [left, right] = [nodes.get(a), nodes.get(b)].sort((p, q) => p.x - q.x);
+                const start = left.x + cardWidth, end = right.x;
+                const y = left.y + cardHeight / 2, mid = (start + end) / 2;
+                const targetY = right.y + cardHeight / 2;
+                wire(y === targetY ? `M${start},${y}H${end}` : `M${start},${y}H${mid}V${targetY}H${end}`, !!link);
+                if (link) label(link.label, mid, y);
             }
-            function connector(a, b, label) {
-                const pair = [nodes.get(a), nodes.get(b)].sort((p, q) => p.x - q.x);
-                const [left, right] = pair;
-                const y = left.y + left.height / 2;
-                const start = {x: left.x + left.width, y};
-                const end = {x: right.x, y: right.y + right.height / 2};
-                if (label) {
-                    const rail = Math.min(left.y, right.y) - 10;
-                    wire([{x: left.x + left.width / 2, y: left.y},
-                          {x: left.x + left.width / 2, y: rail},
-                          {x: right.x + right.width / 2, y: rail},
-                          {x: right.x + right.width / 2, y: right.y}], label);
-                } else {
-                    wire([start, end]);
+            data.spouses.forEach(([a, b]) => horizontal(a, b));
+            for (const j of data.junctions) {
+                if (j.kind === 'couple') continue;
+                const children = j.children.map(id => nodes.get(id));
+                const centers = children.map(center);
+                let y = d3.min(children, p => p.y) - 18;
+                if (j.kind === 'parents') {
+                    const parents = j.parents.map(id => nodes.get(id));
+                    const x = d3.mean(parents, center);
+                    y = d3.max(parents, p => p.y + cardHeight) + 28;
+                    parents.forEach(p => wire(`M${center(p)},${p.y + cardHeight}V${y}H${x}`));
+                    centers.push(x);
+                    wires.append('circle').attr('cx', x).attr('cy', y).attr('r', 3.5).attr('fill', '#785787');
                 }
+                wire(`M${d3.min(centers)},${y}H${d3.max(centers)}`);
+                children.forEach(p => wire(`M${center(p)},${y}V${p.y}`));
             }
-            data.spouses.forEach(([a, b]) => connector(a, b));
-            data.relation_links.filter(l => l.offset === 0).forEach(l => connector(l.from, l.to, l.label));
-
-            for (const n of nodes.values()) {
-                if (n.item.kind === 'parents') {
-                    scene.append('circle').attr('cx', n.x + 4).attr('cy', n.y + 4)
-                        .attr('r', 4).attr('fill', '#785787');
-                } else if (!n.item.kind) {
-                    const g = scene.append('g').attr('transform', 'translate(' + [n.x, n.y] + ')');
-                    g.append('rect').attr('width', n.width).attr('height', n.height)
-                        .attr('rx', 10).attr('stroke-dasharray', n.item.unnamed ? '5 3' : null);
-                    const label = g.append('text').attr('x', 60).attr('y', 25).text(n.item.label);
-                    if (label.node().getComputedTextLength() > 108) {
-                        label.attr('textLength', 108).attr('lengthAdjust', 'spacingAndGlyphs');
-                    }
-                    g.append('title').text(n.item.label);
+            for (const link of data.relation_links) {
+                if (link.offset === 0) {
+                    horizontal(link.from, link.to, link);
+                    continue;
                 }
+                const older = nodes.get(link.from), younger = nodes.get(link.to);
+                const start = older.y + cardHeight, mid = (start + younger.y) / 2;
+                wire(`M${center(older)},${start}V${mid}H${center(younger)}V${younger.y}`, true);
+                label(link.label, (center(older) + center(younger)) / 2, mid);
+            }
+            for (const person of data.nodes) {
+                const {x, y} = nodes.get(person.id);
+                const g = cards.append('g').attr('transform', `translate(${x},${y})`);
+                g.append('rect').attr('width', cardWidth).attr('height', cardHeight)
+                    .attr('rx', 10).attr('stroke-dasharray', person.unnamed ? '5 3' : null);
+                const name = person.unnamed ? '?' : person.label;
+                const text = g.append('text').attr('x', cardWidth / 2).attr('y', cardHeight / 2)
+                    .attr('dy', '0.35em').text(name);
+                if (text.node().getComputedTextLength() > cardWidth - 12) {
+                    text.attr('textLength', cardWidth - 12).attr('lengthAdjust', 'spacingAndGlyphs');
+                }
+                g.append('title').text(name);
             }
             const zoom = d3.zoom().on('zoom', e => scene.attr('transform', e.transform));
             const box = scene.node().getBBox();
@@ -541,11 +557,10 @@
                 else if (!window.d3 || !window.ELK) area.textContent = 'Tree library unavailable. Reload to try again.';
                 else {
                     area.textContent = 'Laying out family tree…';
-                    const model = treeModel(data);
                     treeLayoutEngine ??= new ELK();
-                    const layout = await treeLayoutEngine.layout(model);
+                    const positions = await treePositions(data);
                     area.replaceChildren();
-                    if (panel.open) drawTree(data, model, layout);
+                    if (panel.open) drawTree(data, positions);
                 }
             } catch (error) {
                 if (panel.open) area.textContent = error.message;
