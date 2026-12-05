@@ -4,6 +4,7 @@ from .apply import Question
 from .identity import NEW
 from .kinship import kinship_for_story
 from .model import Story
+from .relations import canonical, inverse, kin_term
 from .timeline import visible_attrs, visible_family, visible_people
 
 
@@ -19,7 +20,9 @@ def _candidate(person, facts, names):
         if person.id not in (fact.a, fact.b):
             continue
         other = fact.b if fact.a == person.id else fact.a
-        if fact.kind == "spouse_of":
+        if fact.kind == "path":
+            relation = kin_term(fact.path if fact.a == person.id else inverse(fact.path))
+        elif fact.kind == "spouse_of":
             relation = "spouse"
         elif fact.kind == "parent_of":
             relation = "parent" if fact.a == person.id else "child"
@@ -28,7 +31,7 @@ def _candidate(person, facts, names):
         if names.get(other) and other not in relatives[relation]:
             relatives[relation].append(other)
     details = [person.sex] if person.sex != "unknown" else []
-    for relation in ("spouse", "child", "parent"):
+    for relation in dict.fromkeys(("spouse", "child", "parent", *relatives)):
         if ids := relatives.get(relation):
             details.append(f"{relation} of " + _names([names[i] for i in ids[:3]]))
     if person.birth_order is not None:
@@ -72,10 +75,15 @@ def story_context(story: Story) -> str:
             mentioned.add(attr.person)
     parents = defaultdict(set)
     verbs = {"parent_of": "is a parent of", "spouse_of": "is married to", "sibling_of": "is a sibling of"}
+    stored = set()
     for fact in visible_family(story, story.cursor):
         a, b = fact.a, fact.b
+        stored.add(canonical(a, b, fact.steps()))
         if names.get(a) and names.get(b):
-            lines.append(f"{names[a]} {verbs[fact.kind]} {names[b]}.")
+            if fact.kind == "path":
+                lines.append(f"{names[a]} is {names[b]}'s {kin_term(fact.path)}.")
+            else:
+                lines.append(f"{names[a]} {verbs[fact.kind]} {names[b]}.")
             mentioned.update((a, b))
         elif fact.kind == "parent_of" and names.get(a) and b in names and not names[b]:
             parents[b].add(a)
@@ -85,17 +93,19 @@ def story_context(story: Story) -> str:
         noun = "child" if count == 1 else "children"
         lines.append(f"{subject} {verb} {count} unnamed {noun}.")
         mentioned.update(group)
-    relations = {"siblings": ("sibling1_id", "sibling2_id", "a sibling"),
-                 "grandparents": ("grandparent_id", "grandchild_id", "a grandparent"),
-                 "uncles_aunts": ("uncle_aunt_id", "niece_nephew_id", "an aunt or uncle"),
-                 "cousins": ("cousin1_id", "cousin2_id", "a cousin")}
+    relations = {"siblings": ("sibling1_id", "sibling2_id", ["sibling"]),
+                 "grandparents": ("grandparent_id", "grandchild_id", ["parent", "parent"]),
+                 "uncles_aunts": ("uncle_aunt_id", "niece_nephew_id", ["parent", "sibling"]),
+                 "cousins": ("cousin1_id", "cousin2_id", ["parent", "sibling", "child"])}
     derived = []
     for kind, pairs in kinship_for_story(story).items():
-        left, right, role = relations[kind]
+        left, right, path = relations[kind]
+        role = kin_term(path)
+        article = "an" if role.startswith("a") else "a"
         for pair in pairs:
             a, b = pair[left], pair[right]
-            if names.get(a) and names.get(b):
-                derived.append(f"{names[a]} is {role} of {names[b]}.")
+            if names.get(a) and names.get(b) and canonical(a, b, path) not in stored:
+                derived.append(f"{names[a]} is {article} {role} of {names[b]}.")
                 mentioned.update((a, b))
     lines.extend(f"{name} is in the story." for i, name in names.items() if name and i not in mentioned)
     return "\n".join(lines + derived) if names else "\n".join([*lines, "The story graph is empty at this point."])

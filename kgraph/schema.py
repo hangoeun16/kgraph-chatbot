@@ -1,6 +1,8 @@
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
+
+from .relations import Step
 
 
 Sex = Literal["female", "male", "unknown"]
@@ -15,9 +17,16 @@ class TimeAction(BaseModel):
 class FamilyItem(BaseModel):
     a: str
     b: str
-    relation: Literal["parent_of", "child_of", "spouse_of", "sibling_of"]
+    relation: Literal["parent_of", "child_of", "spouse_of", "sibling_of"] | None = None
+    path: list[Step] | None = Field(default=None, min_length=1, max_length=6)
     a_sex: Sex = "unknown"
     b_sex: Sex = "unknown"
+
+    @model_validator(mode="after")
+    def check_relation_or_path(self):
+        if (self.path is None) == (self.relation is None):
+            raise ValueError("Provide exactly one of relation or path")
+        return self
 
 
 class ChildrenItem(BaseModel):

@@ -9,8 +9,10 @@ from tempfile import NamedTemporaryFile
 from typing import Literal
 from uuid import uuid4
 
+from .relations import canonical
 
-FamilyKind = Literal["parent_of", "spouse_of", "sibling_of"]
+
+FamilyKind = Literal["parent_of", "spouse_of", "sibling_of", "path"]
 
 
 def new_id() -> str:
@@ -41,6 +43,10 @@ class FamilyFact:
     b: str
     valid_from: int
     valid_to: int | None = None
+    path: list[str] | None = None
+
+    def steps(self) -> list[str]:
+        return self.path if self.path is not None else [self.kind.removesuffix("_of")]
 
 
 @dataclass
@@ -78,7 +84,7 @@ class Story:
             events=[Event(**event) for event in d["events"]],
             cursor=d["cursor"],
             people={key: Person(**deepcopy(p)) for key, p in d["people"].items()},
-            family=[FamilyFact(**fact) for fact in d["family"]],
+            family=[FamilyFact(**deepcopy(fact)) for fact in d["family"]],
             attrs=[AttrFact(**fact) for fact in d["attrs"]],
             turns=deepcopy(d["turns"]),
         )
@@ -98,6 +104,11 @@ class Story:
     def load(cls, path: str | Path) -> Story:
         with Path(path).open(encoding="utf-8") as source:
             return cls.from_dict(json.load(source))
+
+    def has_relation(self, a: str, b: str, path: list[str]) -> bool:
+        key = canonical(a, b, path)
+        return any(canonical(f.a, f.b, f.steps()) == key
+                   for f in self.family if f.valid_to is None)
 
     def has_family(self, kind: FamilyKind, a: str, b: str) -> bool:
         pairs = {(a, b)}

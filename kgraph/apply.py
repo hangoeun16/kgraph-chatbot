@@ -5,6 +5,7 @@ from typing import Literal
 from . import identity, timeline
 from .identity import Ask, Mention, canonical_name, name_key
 from .model import AttrFact, FamilyFact, Person, Story, new_id
+from .relations import kin_term, primitive
 from .schema import Extraction
 
 
@@ -137,12 +138,17 @@ def plan(story: Story, extraction: Extraction, overrides=None, attr_choices=None
             a.sex = item.a_sex
         if b.sex == "unknown":
             b.sex = item.b_sex
-        kind = item.relation
-        if kind == "child_of":
-            a, b, kind = b, a, "parent_of"
-        if not s.has_family(kind, a.id, b.id):
-            s.family.append(FamilyFact(new_id(), kind, a.id, b.id, s.cursor))
-            summary.append(f"{a.name} {kind} {b.name}")
+        path = item.path or [item.relation.removesuffix("_of")]
+        if s.has_relation(a.id, b.id, path):
+            continue
+        edge = primitive(a.id, b.id, path)
+        if edge:
+            kind, x, y = edge
+            s.family.append(FamilyFact(new_id(), kind, x, y, s.cursor))
+            summary.append(f"{s.people[x].name} {kind} {s.people[y].name}")
+        else:
+            s.family.append(FamilyFact(new_id(), "path", a.id, b.id, s.cursor, path=list(path)))
+            summary.append(f"{a.name} is {b.name}'s {kin_term(path)}")
 
     for item in extraction.children:
         parents = {ids[name_key(parent)] for parent in item.parents}

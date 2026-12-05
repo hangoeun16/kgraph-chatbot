@@ -13,7 +13,9 @@ Use names exactly as the user wrote them. Never invent names.
 "They have N kids" goes in children, not family. children.count is the TOTAL number
 those parents have: three kids followed by "they had two more" gives count 5.
 Naming an existing unnamed child goes in namings with birth_order ("the oldest is Mia" gives 1).
-For child_of, a is the child of b. For parent_of, a is the parent of b.
+Write every family relation as a path: a is b's path[0]'s path[1]'s ...; steps are parent, child,
+spouse, sibling. Examples: grandmother -> [parent, parent]; aunt -> [parent, sibling];
+cousin -> [parent, sibling, child]; sister-in-law -> [spouse, sibling]. Never add a person who was not named.
 Going back or forward to a listed event uses go_to_event with its id.
 A clearly later time outside the list uses new_later_event with a short label.
 Set event_label to 2-5 words describing what this message adds.
