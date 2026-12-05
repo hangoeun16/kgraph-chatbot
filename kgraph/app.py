@@ -2,7 +2,6 @@ import json
 import os
 import re
 from contextlib import aclosing, asynccontextmanager
-from dataclasses import asdict
 from pathlib import Path
 from uuid import uuid4
 
@@ -13,7 +12,7 @@ from pydantic import BaseModel
 from .chat import Session
 from .llm import LLM
 from .model import Story
-from .timeline import visible_family, visible_people
+from .tree import family_tree
 
 DATA = Path("data")
 INDEX = Path(__file__).parent / "templates" / "index.html"
@@ -78,19 +77,7 @@ async def chat(body: ChatMessage, request: Request):
 
 @app.get("/graph")
 async def graph(request: Request):
-    story = request.state.session.story
-    return {
-        "cursor": story.cursor,
-        "events": [asdict(event) for event in story.events],
-        "nodes": [
-            {"id": p.id, "label": p.name or "?", "unnamed": not p.name}
-            for p in visible_people(story, story.cursor)
-        ],
-        "edges": [
-            {"from": f.a, "to": f.b, "relation": f.kind}
-            for f in visible_family(story, story.cursor)
-        ],
-    }
+    return family_tree(request.state.session.story)
 
 
 @app.post("/reset")
