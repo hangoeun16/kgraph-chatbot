@@ -42,7 +42,7 @@ def test_kin_term(steps, term):
 
 
 @pytest.mark.parametrize("fields", [
-    {}, {"relation": "parent_of", "path": ["parent"]}, {"path": []},
+    {}, {"path": []},
     {"path": ["parent"] * 7}, {"path": ["cousin"]},
 ])
 def test_invalid_family_item(fields):
@@ -87,3 +87,12 @@ def test_legacy_spouse_matches_single_step_while_active():
     assert story.has_relation(fact.b, fact.a, ["spouse"])
     fact.valid_to = story.cursor
     assert not story.has_relation(fact.b, fact.a, ["spouse"])
+
+
+def test_structured_output_with_both_relation_and_path_uses_path():
+    from kgraph.schema import FamilyItem
+
+    both = FamilyItem(a="Kim", b="Jim", relation="spouse_of", path=["spouse"])
+    assert both.path == ["spouse"]
+    empty = FamilyItem(a="Kim", b="Mia", relation="parent_of", path=[])
+    assert empty.path is None and empty.relation == "parent_of"
