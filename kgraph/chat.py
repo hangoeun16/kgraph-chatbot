@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from collections.abc import AsyncIterator
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -16,6 +17,9 @@ Use only the facts in the story context. If the context does not mention somethi
 The context describes the story at its current point in time: anyone or anything not listed does not exist yet at this point.
 Never mention internal ids, event numbers, or how the story is stored.
 Keep replies short and continue the story naturally."""
+
+
+logger = logging.getLogger(__name__)
 
 
 def _event(kind: str, content: str = "") -> dict[str, str]:
@@ -115,4 +119,5 @@ class Session:
                             _restore(self.path, previous)
                 yield _event("done")
             except Exception:
+                logger.exception("chat request failed")
                 yield _event("error", "Something went wrong. Nothing was changed.")
