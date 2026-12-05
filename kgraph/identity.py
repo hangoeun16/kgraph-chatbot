@@ -58,7 +58,7 @@ class Create:
 
 @dataclass(frozen=True)
 class Ask:
-    kind: Literal["ambiguous", "same_name_conflict", "partial_name"]
+    kind: Literal["ambiguous", "same_name_conflict", "partial_name", "birth_order_conflict"]
     name: str
     candidate_ids: tuple[str, ...]
 
@@ -77,6 +77,16 @@ def _select(name: str, ids: tuple[str, ...]) -> Match | Ask:
     return Ask("ambiguous", name, ids)
 
 
+def shared_children(story: Story, parent_ids: tuple[str, ...]) -> list[Person]:
+    parents: dict[str, set[str]] = {}
+    for fact in visible_family(story, story.cursor):
+        if fact.kind == "parent_of":
+            parents.setdefault(fact.b, set()).add(fact.a)
+    required = set(parent_ids)
+    return [p for p in visible_people(story, story.cursor)
+            if p.id in parents and required and required <= parents[p.id]]
+
+
 def resolve(story: Story, mention: Mention, overrides: dict[str, str]) -> Match | Create | Ask:
     key = name_key(mention.name)
     if key is not None and key in overrides:
@@ -84,7 +94,6 @@ def resolve(story: Story, mention: Mention, overrides: dict[str, str]) -> Match 
         return Create() if value == NEW else Match(value)
 
     name = canonical_name(mention.name) or ""
-    people = visible_people(story, story.cursor)
     everyone = list(story.people.values())
     if key is not None:
         exact = [
@@ -105,15 +114,13 @@ def resolve(story: Story, mention: Mention, overrides: dict[str, str]) -> Match 
             return Ask("partial_name", name, partial)
 
     if mention.parent_ids:
-        parents: dict[str, set[str]] = {}
-        for fact in visible_family(story, story.cursor):
-            if fact.kind == "parent_of":
-                parents.setdefault(fact.b, set()).add(fact.a)
-        required = set(mention.parent_ids)
-        ids = tuple(
-            p.id for p in people if p.name is None and _compatible(p, mention)
-            and required.issubset(parents.get(p.id, ()))
-        )
+        children = shared_children(story, mention.parent_ids)
+        if mention.birth_order is not None:
+            for child in children:
+                if (child.name and child.birth_order == mention.birth_order
+                        and name_key(child.name) != key):
+                    return Ask("birth_order_conflict", name, (child.id,))
+        ids = tuple(p.id for p in children if p.name is None and _compatible(p, mention))
         if ids:
             return _select(name, ids)
     return Create()

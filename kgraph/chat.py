@@ -16,6 +16,7 @@ The person chatting with you is the user, never one of the characters.
 Use only the facts in the story context. If the context does not mention something, you do not know it.
 The context describes the story at its current point in time: anyone or anything not listed does not exist yet at this point.
 Never mention internal ids, event numbers, or how the story is stored.
+Never tell the user they are wrong about the story; if something conflicts, the system asks them.
 Keep replies short and continue the story naturally."""
 
 

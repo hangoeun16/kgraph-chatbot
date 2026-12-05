@@ -2,7 +2,7 @@ import re
 from collections import Counter, defaultdict
 
 from .apply import Question
-from .identity import NEW
+from .identity import NEW, name_key
 from .reasoning import describe_pair, inferred_lines, relationships_from
 from .model import Story
 from .relations import inverse, kin_term
@@ -47,6 +47,17 @@ def question_text(story: Story, q: Question) -> tuple[str, list[str]]:
                   f"Is {q.new} a correction, or has it changed since then?")
         labels = [f"Correction (it was always {q.new})", "It changed from now on"]
         choices = ["correct", "changed"]
+    elif q.kind == "birth_order_conflict":
+        item = q.naming or next(n for n in q.extraction.namings if name_key(n.name) == name_key(q.name))
+        existing = q.existing_name or story.people[q.candidate_ids[0]].name
+        k = item.birth_order
+        ordinal = {1: "first", 2: "second", 3: "third"}.get(k, f"{k}th")
+        prompt = (f"{existing} is recorded as {_names(item.parents)}'s {ordinal} child. "
+                  f"Is {q.name} their {ordinal} child?")
+        labels = [f"Yes — {q.name} is the {ordinal} child "
+                  f"({existing} and the children after them move down one place)",
+                  "No — keep it as recorded"]
+        choices = ["REORDER", "KEEP"]
     else:
         partial = q.kind == "partial_name"
         prompt = f"Which {q.name} do you mean?"

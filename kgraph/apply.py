@@ -6,7 +6,7 @@ from . import identity, timeline
 from .identity import Ask, Mention, canonical_name, name_key
 from .model import AttrFact, FamilyFact, Person, Story, new_id
 from .relations import kin_term, primitive
-from .schema import Extraction
+from .schema import Extraction, NamingItem
 
 
 @dataclass
@@ -17,7 +17,7 @@ class Plan:
 
 @dataclass
 class Question:
-    kind: Literal["ambiguous", "same_name_conflict", "partial_name", "attr_conflict"]
+    kind: Literal["ambiguous", "same_name_conflict", "partial_name", "birth_order_conflict", "attr_conflict"]
     name: str
     candidate_ids: tuple[str, ...]
     extraction: Extraction
@@ -27,13 +27,15 @@ class Question:
     key: str | None = None
     old: str | None = None
     new: str | None = None
+    naming: NamingItem | None = None
+    existing_name: str | None = None
 
 
-def _mentions(extraction):
+def _mentions(extraction, namings):
     for item in extraction.family:
         yield Mention(item.a, item.a_sex)
         yield Mention(item.b, item.b_sex)
-    for item in (*extraction.children, *extraction.namings):
+    for item in (*extraction.children, *namings):
         for parent in item.parents:
             yield Mention(parent)
     for item in extraction.attributes:
@@ -42,7 +44,9 @@ def _mentions(extraction):
 
 def _resolve_people(s, extraction, overrides, attr_choices, summary):
     mentions = {}
-    for mention in _mentions(extraction):
+    namings = [item for item in extraction.namings if overrides.get(name_key(item.name)) != "KEEP"]
+    identity_overrides = {k: v for k, v in overrides.items() if v not in ("KEEP", "REORDER")}
+    for mention in _mentions(extraction, namings):
         key = name_key(mention.name)
         if key not in mentions or mentions[key].sex == "unknown":
             mentions[key] = mention
@@ -61,7 +65,7 @@ def _resolve_people(s, extraction, overrides, attr_choices, summary):
         return creations[key]
 
     for key, mention in mentions.items():
-        decision = identity.resolve(s, mention, overrides)
+        decision = identity.resolve(s, mention, identity_overrides)
         if isinstance(decision, Ask):
             return question(decision)
         if isinstance(decision, identity.Create):
@@ -69,15 +73,36 @@ def _resolve_people(s, extraction, overrides, attr_choices, summary):
         else:
             ids[key] = decision.person_id
 
-    for item in extraction.namings:
+    for item in namings:
         key = name_key(item.name)
         parents = tuple(ids[name_key(parent)] for parent in item.parents)
         mention = Mention(item.name, item.sex, item.birth_order, parents)
-        decision = identity.resolve(view, mention, overrides)
+        siblings = None
+        if overrides.get(key) == "REORDER" and parents and item.birth_order is not None:
+            siblings = sorted((p for p in identity.shared_children(view, parents)
+                               if p.birth_order is not None), key=lambda p: p.birth_order)
+            child = next((p for p in siblings if p.name is None
+                          and (item.sex == "unknown" or p.sex in ("unknown", item.sex))), None)
+            if child is None:
+                decision = identity.Create()
+            else:
+                siblings.remove(child)
+                decision = identity.Match(child.id)
+        else:
+            decision = identity.resolve(view, mention, identity_overrides)
         if isinstance(decision, Ask):
-            return question(decision)
+            pending = question(decision)
+            if decision.kind == "birth_order_conflict":
+                pending.naming = item
+                pending.existing_name = view.people[decision.candidate_ids[0]].name
+            return pending
         if isinstance(decision, identity.Create):
             person = new_person(key, mention)
+            person.birth_order = item.birth_order
+            if item.sex != "unknown":
+                person.sex = item.sex
+            for parent in dict.fromkeys(parents):
+                view.family.append(FamilyFact(new_id(), "parent_of", parent, person.id, s.cursor))
         else:
             person = view.people[decision.person_id]
             if key in creations and creations[key].id != person.id:
@@ -90,6 +115,10 @@ def _resolve_people(s, extraction, overrides, attr_choices, summary):
                 creations[key] = person
         ids[key] = person.id
         view.people[person.id] = person
+        if siblings is not None:
+            siblings.insert(item.birth_order - 1, person)
+            for order, sibling in enumerate(siblings, 1):
+                sibling.birth_order = order
 
     s.people.update(view.people)
     s.people.update((person.id, person) for person in creations.values())
