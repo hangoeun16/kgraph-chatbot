@@ -1,10 +1,11 @@
+import re
 from collections import Counter, defaultdict
 
 from .apply import Question
 from .identity import NEW
-from .kinship import kinship_for_story
+from .reasoning import describe_pair, inferred_lines, relationships_from
 from .model import Story
-from .relations import canonical, inverse, kin_term
+from .relations import inverse, kin_term
 from .timeline import visible_attrs, visible_family, visible_people
 
 
@@ -75,10 +76,8 @@ def story_context(story: Story) -> str:
             mentioned.add(attr.person)
     parents = defaultdict(set)
     verbs = {"parent_of": "is a parent of", "spouse_of": "is married to", "sibling_of": "is a sibling of"}
-    stored = set()
     for fact in visible_family(story, story.cursor):
         a, b = fact.a, fact.b
-        stored.add(canonical(a, b, fact.steps()))
         if names.get(a) and names.get(b):
             if fact.kind == "path":
                 lines.append(f"{names[a]} is {names[b]}'s {kin_term(fact.path)}.")
@@ -93,19 +92,28 @@ def story_context(story: Story) -> str:
         noun = "child" if count == 1 else "children"
         lines.append(f"{subject} {verb} {count} unnamed {noun}.")
         mentioned.update(group)
-    relations = {"siblings": ("sibling1_id", "sibling2_id", ["sibling"]),
-                 "grandparents": ("grandparent_id", "grandchild_id", ["parent", "parent"]),
-                 "uncles_aunts": ("uncle_aunt_id", "niece_nephew_id", ["parent", "sibling"]),
-                 "cousins": ("cousin1_id", "cousin2_id", ["parent", "sibling", "child"])}
-    derived = []
-    for kind, pairs in kinship_for_story(story).items():
-        left, right, path = relations[kind]
-        role = kin_term(path)
-        article = "an" if role.startswith("a") else "a"
-        for pair in pairs:
-            a, b = pair[left], pair[right]
-            if names.get(a) and names.get(b) and canonical(a, b, path) not in stored:
-                derived.append(f"{names[a]} is {article} {role} of {names[b]}.")
-                mentioned.update((a, b))
+    derived = inferred_lines(story, mentioned=mentioned)
     lines.extend(f"{name} is in the story." for i, name in names.items() if name and i not in mentioned)
     return "\n".join(lines + derived) if names else "\n".join([*lines, "The story graph is empty at this point."])
+
+
+def relationship_lines(story: Story, message: str) -> list[str]:
+    people = []
+    for person in visible_people(story, story.cursor):
+        if person.name and any(
+            re.search(rf"(?<!\w){re.escape(name)}(?!\w)", message, re.IGNORECASE)
+            for name in [person.name, *person.aliases] if name
+        ):
+            people.append(person)
+            if len(people) == 4:
+                break
+    lines = []
+    for i, source in enumerate(people[:-1]):
+        entries = relationships_from(story, source.id, max_facts=len(story.people))
+        for target in people[i + 1:]:
+            if entry := entries.get(target.id):
+                text = describe_pair(source, target, entry, include_via=True)
+            else:
+                text = f"{source.name} and {target.name} are not connected in the story so far."
+            lines.append(f"Relationship: {text}")
+    return lines

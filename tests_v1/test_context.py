@@ -35,7 +35,7 @@ def test_context_follows_cursor(family):
     assert "Mia's age is 15." in lines
     assert "Kim is a parent of Mia." in lines
     assert [line for line in lines if "unnamed" in line] == ["Kim and Jim have 2 unnamed children."]
-    assert "Kim is a grandparent of Leo." in lines
+    assert "Kim is Leo's grandparent." in lines
     family.cursor = 0
     assert "The story graph is empty at this point." in story_context(family).splitlines()
 

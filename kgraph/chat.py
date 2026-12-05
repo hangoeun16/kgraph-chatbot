@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from .apply import Plan, Question, commit, plan
-from .context import question_text, story_context
+from .context import question_text, relationship_lines, story_context
 from .identity import name_key
 from .llm import FakeLLM, LLM
 from .model import Story
@@ -101,9 +101,10 @@ class Session:
                     finished = False
                     try:
                         chunks = []
+                        context = "\n".join([story_context(updated), *relationship_lines(updated, message)])
                         async for chunk in self.llm.stream(
                             _SYSTEM,
-                            story_context(updated), updated.turns[-20:], message,
+                            context, updated.turns[-20:], message,
                         ):
                             chunks.append(chunk)
                             yield _event("token", chunk)

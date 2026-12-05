@@ -85,6 +85,7 @@ class LLM:
 class FakeLLM:
     def __init__(self, extractions: list[Extraction]):
         self.extractions = deque(extractions)
+        self.last_context: str | None = None
 
     async def extract(self, story: Story, message: str) -> Extraction:
         return self.extractions.popleft()
@@ -92,6 +93,7 @@ class FakeLLM:
     async def stream(
         self, system: str, context: str, history: list[dict], message: str
     ) -> AsyncIterator[str]:
+        self.last_context = context
         yield "OK"
 
     async def is_safe(self, message: str) -> bool:
