@@ -29,13 +29,16 @@ class Question:
     new: str | None = None
     naming: NamingItem | None = None
     existing_name: str | None = None
+    parent_names: tuple[str, ...] = ()
+    existing_sex: str = "unknown"
+    sex_rank: int | None = None
 
 
-def _mentions(extraction, namings):
+def _mentions(extraction):
     for item in extraction.family:
         yield Mention(item.a, item.a_sex)
         yield Mention(item.b, item.b_sex)
-    for item in (*extraction.children, *namings):
+    for item in (*extraction.children, *extraction.namings):
         for parent in item.parents:
             yield Mention(parent)
     for item in extraction.attributes:
@@ -44,9 +47,9 @@ def _mentions(extraction, namings):
 
 def _resolve_people(s, extraction, overrides, attr_choices, summary):
     mentions = {}
-    namings = [item for item in extraction.namings if overrides.get(name_key(item.name)) != "KEEP"]
-    identity_overrides = {k: v for k, v in overrides.items() if v not in ("KEEP", "REORDER")}
-    for mention in _mentions(extraction, namings):
+    reorder_choices = ("REORDER", "REORDER_AFTER")
+    identity_overrides = {k: v for k, v in overrides.items() if v not in reorder_choices}
+    for mention in _mentions(extraction):
         key = name_key(mention.name)
         if key not in mentions or mentions[key].sex == "unknown":
             mentions[key] = mention
@@ -73,12 +76,13 @@ def _resolve_people(s, extraction, overrides, attr_choices, summary):
         else:
             ids[key] = decision.person_id
 
-    for item in namings:
+    for item in extraction.namings:
         key = name_key(item.name)
         parents = tuple(ids[name_key(parent)] for parent in item.parents)
         mention = Mention(item.name, item.sex, item.birth_order, parents)
         siblings = None
-        if overrides.get(key) == "REORDER" and parents and item.birth_order is not None:
+        choice = overrides.get(key)
+        if choice in reorder_choices and parents and item.birth_order is not None:
             siblings = sorted((p for p in identity.shared_children(view, parents)
                                if p.birth_order is not None), key=lambda p: p.birth_order)
             child = next((p for p in siblings if p.name is None
@@ -94,7 +98,16 @@ def _resolve_people(s, extraction, overrides, attr_choices, summary):
             pending = question(decision)
             if decision.kind == "birth_order_conflict":
                 pending.naming = item
-                pending.existing_name = view.people[decision.candidate_ids[0]].name
+                existing = view.people[decision.candidate_ids[0]]
+                pending.existing_name = existing.name
+                pending.existing_sex = existing.sex
+                pending.parent_names = tuple((view.people.get(pid) or creations[name_key(raw)]).name
+                                             for pid, raw in zip(parents, item.parents))
+                if {existing.sex, item.sex} == {"male", "female"}:
+                    pending.sex_rank = 1 + sum(
+                        p.sex == existing.sex and p.birth_order is not None and p.birth_order < existing.birth_order
+                        for p in identity.shared_children(view, parents)
+                    )
             return pending
         if isinstance(decision, identity.Create):
             person = new_person(key, mention)
@@ -116,7 +129,8 @@ def _resolve_people(s, extraction, overrides, attr_choices, summary):
         ids[key] = person.id
         view.people[person.id] = person
         if siblings is not None:
-            siblings.insert(item.birth_order - 1, person)
+            index = item.birth_order if choice == "REORDER_AFTER" else item.birth_order - 1
+            siblings.insert(index, person)
             for order, sibling in enumerate(siblings, 1):
                 sibling.birth_order = order
 

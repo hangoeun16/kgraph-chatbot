@@ -51,13 +51,19 @@ def question_text(story: Story, q: Question) -> tuple[str, list[str]]:
         item = q.naming or next(n for n in q.extraction.namings if name_key(n.name) == name_key(q.name))
         existing = q.existing_name or story.people[q.candidate_ids[0]].name
         k = item.birth_order
-        ordinal = {1: "first", 2: "second", 3: "third"}.get(k, f"{k}th")
-        prompt = (f"{existing} is recorded as {_names(item.parents)}'s {ordinal} child. "
-                  f"Is {q.name} their {ordinal} child?")
-        labels = [f"Yes — {q.name} is the {ordinal} child "
-                  f"({existing} and the children after them move down one place)",
-                  "No — keep it as recorded"]
-        choices = ["REORDER", "KEEP"]
+        def ordinal(n):
+            return {1: "first", 2: "second", 3: "third", 4: "fourth", 5: "fifth"}.get(n, f"{n}th")
+
+        current, following = ordinal(k), ordinal(k + 1)
+        prompt = (f"{existing} is recorded as {_names(q.parent_names)}'s {current} child. "
+                  f"Is {q.name} their {current} child?")
+        description = f"the {following} child"
+        if q.sex_rank is not None:
+            relation = "daughter" if q.existing_sex == "female" else "son"
+            description = f"the {ordinal(q.sex_rank)} {relation}, not the {current} child"
+        labels = [f"Yes — {q.name} is the {current} child, and {existing} is {description}",
+                  f"No, my mistake — {existing} is the {current} child, and {q.name} is the {following} child"]
+        choices = ["REORDER", "REORDER_AFTER"]
     else:
         partial = q.kind == "partial_name"
         prompt = f"Which {q.name} do you mean?"
