@@ -1,305 +1,173 @@
-# KGraph
+# KGraph Chatbot
 
-LLMs are surprisingly bad at tracking characters during long roleplay conversations. Tell ChatGPT about a married couple with three kids, jump the story back to their honeymoon, and the kids will still show up — because the model has no concept of *when* facts are valid.
+A chatbot that remembers the characters of a story, how they are related, and when each fact is true in the story.
+I was motivated to do this because one of my hobbies is storytelling ping-pong with ChatGPT, and one of its noticeable
+drawbacks was that GPT tended to forget the family relationships that were built through the chat. To resolve that
+issue, I first wanted a chatbot that shows a family tree next to the chat. While doing the research, I realised that
+the graph I saved to draw the family tree could also be used as external memory for the chatbot. That broadened the
+use of the graph and eventually became this project.
 
-KGraph is a chatbot that solves this with a temporal knowledge graph. It extracts characters and relationships from conversation, tags them with time metadata, and filters the graph whenever the narrative shifts to a different point in the story. The result: if the story moves to before the kids were born, they don't exist yet.
+I started this project in September 2025 for exactly that reason. To be honest, since then GPT has largely stopped
+making that kind of obvious mistake: within a conversation it no longer forgets who is married to whom or whose child
+is whose. Where the latest models still slip, as of December 2026, is story time. In one of my stories, a talking
+Cavalier King Charles Spaniel calls a man named Oliver "uncle" early on and "dad" later in the story. When I take the
+story back to the early days, the model still has the dog call Oliver "dad". Tying every fact to the point in the
+story where it becomes true, and asking instead of guessing, is where this project still adds something.
 
-> *I was motivated to make this because one of my hobbies is storytelling ping-pong with ChatGPT, and one of its noticeable drawbacks is that GPT tends to forget the family relationships that are built through the chat.* — from the [original project retrospective](https://hangoeun16.github.io/blog/2026/reflection_on_KG/).
+<!-- TODO: demo GIF -->
 
-<!-- TODO: add demo GIF here -->
-<!-- ![Demo](assets/demo.gif) -->
+### What it does
 
-## Features
+- Chat with GPT-4o (configurable) about a story you are building
+- Extracts people, family relationships and personal attributes from plain story text
+- Stores every fact with the story time it is valid for, so the story can move back and forth in time
+- Infers relationships between any two people (grandparents, aunts and uncles, cousins, in-laws) from what was said
+- Asks the user instead of guessing when something is ambiguous or contradictory
+- Visualises a hierarchical family tree
+- Moderates input using OpenAI's Moderation API
 
-- **Real-time entity & relationship extraction** — Mention characters in plain dialogue ("Kim is married to Jim, they have 3 kids") and the graph builds itself; no forms, no commands.
-- **Temporal filtering** — Jump the story to any point in time and the graph adjusts: characters who aren't born yet, or relationships that haven't formed, simply don't appear.
-- **Family inference** — Ask about grandparents, aunts, or cousins and they're derived from primitive relations on the fly, even if never stated directly.
-- **Contradiction detection** — Say a character is 4, then later 6, and the chatbot flags the conflict instead of silently overwriting.
-- **Unnamed placeholders** — "They have 3 kids" creates three tracked children; name them later ("the oldest is Jack") and the placeholder is filled in.
-- **Live graph visualization** — Open the graph view any time to see the current family structure as nodes and edges.
-- **Content moderation** — User input is safety-checked before processing.
+### Features
 
-## Key mechanisms
+- **Family extraction**: One structured-output call per message extracts relations, unnamed children, namings,
+  attributes and time shifts.
+- **Story time**: Every fact is valid from one story event to another. Go back to the honeymoon and the children do
+  not exist yet; come back and they are there again.
+- **Relations as paths**: Any family relation is written as a path of four steps (`parent`, `child`, `spouse`,
+  `sibling`), e.g. grandmother = `parent, parent`, aunt = `parent, sibling`, cousin = `parent, sibling, child`.
+  Kinship terms, generation gaps and inferred relationships are computed from these paths instead of a hardcoded list.
+- **Placeholder naming**: "They have 3 kids" creates three unnamed children; "the oldest is Mia" names the first one
+  later. No parent or child is ever invented just to complete the tree.
+- **Clarification instead of guessing**: A second "Kim" whose details contradict the first, "Kim" vs. "Kim Lee",
+  an age that changes without time passing, or two children claimed as the first-born all lead to a question.
+  Nothing is saved until the user answers.
+- **Family tree**: Generations are computed first, ELK.js only orders people within a generation, and D3.js draws
+  the tree with genealogy-style connectors. Click the tree button to see it.
+- **Content safety**: Filters inappropriate content before processing.
 
-- **Temporal graph** — Nodes and edges carry time ranges. Cypher queries filter by the active time point, so past scenes exclude future characters.
-- **Family ontology** — Four primitive relations ([FHKB](https://www.cs.man.ac.uk/~stevensr/ontology/family.html)-inspired); grandparent, uncle, cousin inferred via graph traversal.
-- **Structured extraction** — Pydantic schemas + OpenAI structured output replace manual JSON parsing.
-- **Hybrid memory** — Last 20 turns verbatim + LLM-compressed summary of older history.
-- **SSE streaming** — Natural language status messages during pipeline stages, then token-by-token response.
-
-## Architecture
-
-```mermaid
-flowchart TB
-    User([User message])
-    User --> Mod[Content moderation]
-    Mod --> TS[Time-shift detection]
-    TS --> CD[Conflict detection]
-    CD --> EX[Information extraction]
-    EX --> Neo[Neo4j graph write]
-    Neo --> CTX[Build context]
-
-    subgraph Context["3-layer context"]
-        G[Graph facts at time T]
-        S[Conversation summary]
-        R[Recent turns]
-    end
-
-    CTX --> Context
-    Context --> LLM[GPT-4o response]
-    LLM --> SSE[SSE stream to frontend]
-
-    style TS fill:#e2e8f0,stroke:#4a5568
-    style Context fill:#f7fafc,stroke:#a0aec0
+### Files
+Directory structure:
+```
+kgraph-chatbot/
+├── kgraph/
+│   ├── app.py: FastAPI web app hosting the page and the chat stream
+│   ├── chat.py: one chat session (moderation → extraction → plan → question or save → reply)
+│   ├── llm.py: structured extraction, streaming reply and moderation calls
+│   ├── apply.py: plans a message on a copy of the story and commits it at once
+│   ├── identity.py: decides whether a name is an existing person, a new person, or a question
+│   ├── relations.py: relation paths (inverse, generation gap, kinship terms)
+│   ├── reasoning.py: relationship between any two people by composing paths
+│   ├── context.py: question wording and the story context given to the reply
+│   ├── tree.py: generations and layout data for the family tree
+│   ├── model.py / timeline.py / schema.py: data model, story time, extraction schema
+│   └── templates/index.html: UI of the chatbot and the family tree
+├── tests/: 135 tests that run without network access
+├── v0/: the original Flask + NetworkX prototype
+└── README.md: description of the program
 ```
 
-### Project structure
+### Set up
 
+1. Set the OpenAI API key
 ```
-app.py                     FastAPI endpoints + SSE streaming
-│
-├── pipeline/
-│   ├── orchestrator.py    6-stage processing pipeline
-│   ├── applier.py         Extraction results → Neo4j writes
-│   └── moderator.py       Content safety (OpenAI Moderation API)
-│
-├── extraction/
-│   ├── client.py          Async OpenAI client with structured output
-│   └── service.py         6 extraction/detection methods
-│
-├── graph/
-│   ├── store.py           Neo4j async CRUD operations
-│   ├── queries.py         Cypher query constants
-│   ├── resolver.py        Extracted references → permanent Person IDs
-│   ├── migrate.py         Idempotent legacy Person ID migration CLI
-│   └── temporal.py        Timeline event management
-│
-├── memory/
-│   ├── manager.py         3-layer context builder
-│   ├── store.py           Conversation buffer (sliding window)
-│   └── summarizer.py      LLM-based turn compression
-│
-├── models/                Pydantic data models
-├── prompts/               LLM prompt templates
-├── templates/             HTML (Jinja2)
-└── static/                CSS + JS
-```
-
-### Processing pipeline
-
-Each user message passes through six stages:
-
-1. **Content moderation** — OpenAI Moderation API safety check.
-2. **Time-shift detection** — LLM analyzes the message against the recorded timeline to detect narrative time jumps.
-3. **Conflict detection** — Checks for direct contradictions with existing facts (skipped when naming unnamed characters).
-4. **Information extraction** — Parallel extraction of family relations, personal attributes, and social connections.
-5. **Graph application** — Extracted information is written to Neo4j with temporal metadata.
-6. **Response streaming** — LLM generates a response using the full context (graph facts + conversation summary + recent turns), streamed via SSE.
-
-## Tech stack
-
-| Layer | Technology | Why |
-|-------|-----------|-----|
-| API | FastAPI | Async-native, Pydantic integration, SSE via `StreamingResponse` |
-| LLM | OpenAI GPT-4o | Structured output for type-safe extraction |
-| Graph DB | Neo4j | Cypher queries for multi-hop relation inference and temporal filtering |
-| Data models | Pydantic v2 | Schema validation for LLM responses, API contracts, and graph entities |
-| Frontend | Vanilla HTML/CSS/JS | Minimal, no framework overhead |
-| Infra | Docker Compose | One-command setup: `docker compose up` |
-
-## Getting started
-
-### Prerequisites
-
-- Docker and Docker Compose
-- OpenAI API key
-
-### Setup
-
-```bash
-git clone https://github.com/hangoeun16/kgraph-chatbot.git
-cd kgraph-chatbot
-
 cp .env.example .env
-# Edit .env with your OPENAI_API_KEY and NEO4J_PASSWORD
+```
+Then put your key after `OPENAI_API_KEY=` in `.env`.
 
-docker compose up
+2. Set a virtual environment (recommended, to avoid package version issues)
+```
+python -m venv venv_name
+source venv_name/bin/activate
 ```
 
-The app will be available at `http://localhost:8000`.
-
-Neo4j Browser (for inspecting the graph directly) is at `http://localhost:7474`.
-
-### Local development (without Docker)
-
-```bash
-pip install -r requirements.txt
-
-# Start Neo4j separately (e.g., Neo4j Desktop or `docker run neo4j:5-community`)
-# Set environment variables:
-export OPENAI_API_KEY=sk-...
-export NEO4J_URI=bolt://localhost:7687
-export NEO4J_USER=neo4j
-export NEO4J_PASSWORD=...
-
-python app.py
+3. Install required packages
+```
+pip install -r requirements-dev.txt
 ```
 
-## Person ID migration
-
-Person nodes use backend-generated UUIDs as permanent identity. Application
-startup runs the migration automatically, or it can be run independently:
-
-```bash
-export NEO4J_URI=bolt://localhost:7687
-export NEO4J_USER=neo4j
-export NEO4J_PASSWORD=...
-python -m graph.migrate
+4. Run it
 ```
-
-The migration is safe and idempotent: it assigns UUIDs only to `Person` nodes
-that lack `person_id`, preserves all nodes/relationships/properties, normalizes
-missing `sex` to `unknown`, and creates the `person_person_id_unique`
-constraint. It intentionally does not merge same-name legacy Persons.
-Legacy `spouse_of` and `sibling_of` edges are also left untouched: new writes
-match those relationships in either direction, preserving their temporal
-properties without creating a reverse-direction duplicate.
-
-Verify it in Neo4j Browser:
-
-```cypher
-MATCH (p:Person) RETURN count(p) AS people,
-  count(p.person_id) AS people_with_ids,
-  count(DISTINCT p.person_id) AS distinct_ids;
-SHOW CONSTRAINTS YIELD name, type
-WHERE name = 'person_person_id_unique'
-RETURN name, type;
-MATCH (a:Person)-[r:FAMILY]->(b:Person)
-RETURN a.person_id AS source_id, b.person_id AS target_id,
-       r.relation AS relation, r.valid_from AS valid_from,
-       r.valid_until AS valid_until;
+set -a; source .env; set +a
+uvicorn kgraph.app:app --reload
 ```
+Then open http://127.0.0.1:8000. Run the tests with `python -m pytest tests -q`.
 
-All three Person counts should match, and the uniqueness constraint should be
-present. Running `python -m graph.migrate` again should report `0 assigned`.
+### Why I rebuilt it (again)
 
-### Unnamed Person identity and ordering
+**v0 (NetworkX).** Family inference was done by heavy prompting: the prompts told the model how to derive
+grandparents, siblings and aunts or uncles, and several extraction prompts ran for every message. It was slow, and
+possibly because of that, the app sometimes broke after being open for a while. Placeholders were the weakest part:
+node IDs were built from names, so when an unnamed child was renamed, the next message about that child created a
+second, half-connected node. The relationship view drew every relation as edges in both directions, which made the
+graph hard to read.
 
-Unnamed relatives and social contacts are ordinary `Person` nodes with a
-permanent UUID. They are enriched in place as sex, parent links, an exact
-`birth_order`, or partial `sibling_position` / `sex_position` evidence becomes
-available. `sex_position` deliberately keeps “youngest daughter” distinct from
-“youngest child.” Pairwise phrases such as “older brother” are stored as a
-cycle-checked `SIBLING_ORDER` evidence edge rather than a fabricated ordinal.
-Aliases are searchable without replacing the display name.
+**Neo4j version.** I moved inference to multi-hop Cypher queries, which made it much faster, and simplified the
+visualisation into a vertical, top-down structure that looks like a real family tree. People got UUIDs, facts got
+story-time versions, and the bot started asking when it was unsure. But the code became complex and split into many
+layers (about 12,600 lines), each with its own special cases, so it sometimes got even easy cases wrong. It also
+stopped using what the language model is actually good at: every kind of relation and phrasing had to be anticipated
+in code.
 
-These Phase 1-B properties require no destructive migration: older Persons may
-simply lack them until evidence is learned. Identity-equivalence conflicts are
-reported as merge proposals; they are not merged automatically. The store also
-provides an atomic, conflict-checking consolidation operation for explicitly
-confirmed equivalence.
+**v1.** This version puts each part where it is strongest. The language model reads the story: one structured call
+turns free-form phrasing into relation paths (`parent`, `child`, `spouse`, `sibling`), so "her husband's younger
+sister" does not need its own rule. Code keeps the graph consistent: one resolver decides who a name refers to, a
+message is planned on a copy and either asks a question or is saved at once, and relationships, generations and the
+tree are computed from the paths. Because a story graph is small and the inference now composes paths directly, a
+separate database was no longer needed. The result keeps the Neo4j version's guarantees and its top-down tree in
+about 1,300 lines of Python. The full Neo4j version is kept on the `legacy-neo4j` branch.
 
-## Example: timeline jumps in action
+### Tried attempts that are not in the final version
 
-The core feature is temporal filtering — the graph changes depending on *when* the story is.
+1. Heavy prompt engineering (v0)
+I used multiple layers of prompts to flag input, extract family triples, extract other relations and extract
+attributes separately. It made the program so heavy that even a response to "hi" took more than a minute.
+v1 uses a single structured extraction call per message.
 
-### Building the world
+2. Semantic search with ChromaDB (v0)
+It produced accurate responses, but I could not solve a ChromaDB cache issue, and storing information twice was
+inefficient.
 
-```
-User: Kim is married to Jim. They have 3 kids.
-  → Graph: spouse_of(Kim, Jim), 3 placeholder children
-  → Timeline: Event 1 — "Kim and Jim married"
-              Event 2 — "3 children"
+3. Other UI layouts (v0)
+I tried a separate page for the graph and a side-by-side layout. Showing the tree only when the user asks for it
+turned out to be the most convenient.
 
-User: The oldest is Mia. She's 15.
-  → Placeholder renamed → Mia, age=15
-```
+4. Hierarchical family tree (v0)
+Visualisation packages either could not draw a top-down family tree or required complete generation information,
+which placeholders do not have. A "generation" attribute counted from the first person broke when that person had no
+family, when aunts and parents had to share a generation, or when separate families merged. v1 solves this by
+computing generations from the generation gap of every relation path before layout, so ancestors are always above
+descendants and an unknown middle generation still leaves a two-row gap.
 
-### Jumping backward
+5. Many extraction passes and layered special cases (Neo4j version)
+Extraction ran several passes plus a completeness review, and identity decisions were patched in several layers.
+Both added code and latency without making easy cases reliable, and were replaced by one extraction call and one
+resolver.
 
-```
-User: Let's go back to their honeymoon.
-  → Time-shift detected: "right after marriage, before children"
-  → Active time point moves to Event 1
+### Remaining issues and future plan
 
-  What the LLM sees:          What it does NOT see:
-  ✓ Kim exists                ✗ Mia (exists_from=2)
-  ✓ Jim exists                ✗ Child #2 (exists_from=2)
-  ✓ Kim spouse_of Jim         ✗ Child #3 (exists_from=2)
-```
+1. Extraction quality
+The test suite uses a fake model; live testing has been manual. I would like to build a set of story scripts with
+expected graphs, measure extraction accuracy, and compare against plain GPT on the same scripts, especially on
+timeline jumps like the Oliver example above.
 
-### Jumping forward
+2. Story time
+While the story is at a past event, new facts are attached to that event. Inserting a new event between two existing
+events is not supported yet. A relation that replaces another over time (Oliver going from "uncle" to "dad") is not
+closed automatically yet; both stay true from the point they were stated.
 
-```
-User: Now skip ahead to when Mia is in college.
-  → Time-shift detected: "Mia is ~18, several years after Event 2"
-  → New event recorded, active time point advances
+3. Family model
+Siblings are treated as full siblings; half-siblings and step-families are not modelled yet.
 
-  ✓ All 3 children exist
-  ✓ Mia's age context: college-age
-  ✓ Full family visible
-```
+4. One question at a time
+When a message needs several clarifications, they are asked one by one.
 
-The same graph stores all the data — only the *view* changes based on the active time point.
+5. Visualising the nodes and edges used for each answer
+This idea stemmed from the arXiv paper "AgentiGraph: An interactive knowledge graph platform for LLM-based chatbots
+utilizing private data." Showing which facts a response relied on could add credibility and make the user more engaged.
 
-## Why temporal knowledge graphs?
+6. Chat-inside-chat
+I plan to let the user talk directly with a character built in the story. If the user said "Kim is married to Jim"
+and "Kim likes chocolate," the user could chat with that Kim, and anything new learned in that side chat would be
+added to the graph.
 
-Narrative conversations require two kinds of memory that standard LLM approaches don't separate:
-
-**Factual consistency** — knowing that Kim is married to Jim. Traditional RAG and conversation memory handle this reasonably well: store facts, retrieve them when relevant.
-
-**Temporal consistency** — knowing that Kim *wasn't yet* married to Jim at the point in the story we're currently in. This is where most systems break down, because they treat all stored facts as equally valid regardless of narrative time.
-
-The insight behind KGraph is that a knowledge graph is the natural structure for the first problem, and adding time metadata to its nodes and edges is a minimal extension that solves the second. Rather than building a separate temporal reasoning system, the graph itself *is* the temporal model — queries just filter by the current time point.
-
-This matters beyond roleplay. Any AI system that manages evolving state over time — interactive fiction, game NPCs, biographical assistants, legal case tracking — faces the same fundamental challenge: facts have lifespans.
-
-## Design decisions
-
-**Why Neo4j over NetworkX?** The original prototype used NetworkX in-memory graphs. This worked for small graphs but had no persistence, no query language for multi-hop traversal, and no way to filter by temporal properties without manual Python iteration. Neo4j's Cypher lets us express "find Kim's grandchildren who exist at time point 3" in a single query.
-
-**Why structured output over JSON parsing?** The original code extracted JSON from LLM responses using `response.find('[')` and `response.rfind(']')` — fragile and caused silent failures when the LLM returned malformed JSON. Structured output guarantees schema conformance and eliminates an entire class of bugs.
-
-**Why FHKB-inspired ontology?** Storing only primitive relations and inferring the rest via graph traversal means the system doesn't need to enumerate all possible family relation types. Adding a new inferred relation (e.g., cousin) is a Cypher query, not a schema change.
-
-**Why hybrid memory (buffer + summary)?** Pure buffer overflows the context window in long conversations. Pure summary loses conversational nuance. The hybrid approach keeps the last 20 turns verbatim for short-term context while compressing older history into a summary for long-term awareness.
-
-## Limitations and future work
-
-**Temporal reasoning scope.** Currently handles explicit time expressions ("10 years ago") and semi-implicit ones ("during their honeymoon" — cross-referenced against the event log). Fully implicit temporal reasoning ("when Jim was still working at the company" — requires knowing Jim later quit) is not yet implemented. This is documented as a deliberate scope boundary, not an oversight.
-
-**Single-user design.** The current architecture uses a single pipeline instance. Production deployment would need session management and per-user graph namespacing.
-
-**Graph visualization.** The current graph view is a basic SVG circle layout. A force-directed layout library (e.g., D3) would improve readability for larger graphs.
-
-**Conversation memory persistence.** The conversation buffer is in-memory and resets on server restart. Persisting turns to Neo4j or a separate store would enable cross-session memory.
-
-## Potential applications
-
-The temporal consistency problem isn't unique to roleplay. Any AI system managing state that changes over time faces the same challenge:
-
-- **Interactive fiction** — branching narratives where the reader can revisit earlier chapters
-- **Game NPCs** — characters whose knowledge and relationships evolve with the game timeline
-- **Long-term AI companions** — agents that remember life events *and* when they happened
-- **Biographical assistants** — tracking a person's career, relationships, and life stages across decades
-- **Legal/medical case tracking** — facts that are valid within specific date ranges
-
-## Open questions
-
-- **Can temporal reasoning be learned?** Currently, time-shift detection relies on prompting. Could a fine-tuned model detect narrative time shifts more reliably, especially implicit ones?
-- **How should contradictory timelines be handled?** If a user creates an alternate timeline ("what if they never married?"), should the graph branch or maintain parallel states?
-- **Can narrative state become a benchmark?** There's no standard evaluation for temporal consistency in conversational AI. A synthetic family-story dataset with ground-truth time-filtered states could fill that gap.
-
-## Background
-
-This project started from a specific frustration: during roleplay conversations with LLMs, family relationships built across multiple exchanges would be forgotten or contradicted. The original prototype was a course final project using Flask, NetworkX, and LangChain.
-
-That prototype went through several failed approaches before arriving at a working design: multi-layer prompt chains that made even "hi" take over a minute to respond; ChromaDB semantic search that created a cache headache and duplicated storage; three separate attempts at hierarchical family tree visualization (package-based, generation-attribute, LLM-formatted), all of which broke on edge cases like aunts being placed in the same generation as parents, or separate families merging later in the story.
-
-This version is a ground-up rewrite. The core question shifted from "how do I store family relationships" to "how do I make stored relationships respect narrative time" — which turned out to be the harder and more interesting problem.
-
-For the full retrospective — including detailed breakdowns of each abandoned approach — see the [blog post](https://hangoeun16.github.io/).
-
-## License
-
-MIT
+7. Local, single-user demo
+Stories are saved as JSON files per browser session. A multi-user deployment would need real storage and accounts.
