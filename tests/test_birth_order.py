@@ -6,7 +6,7 @@ from kgraph.context import question_text
 from kgraph.llm import FakeLLM
 from kgraph.model import Story
 from kgraph.schema import Extraction
-from tests_v1.test_chat_e2e import send, types
+from tests.test_chat_e2e import send, types
 
 
 PARENTS = ["Kim", "Jim"]
