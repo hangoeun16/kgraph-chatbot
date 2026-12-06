@@ -86,17 +86,18 @@ def test_same_name(tmp_path):
     session, path, llm = kim_session(tmp_path)
     ask(session, path, llm)
     events = send(session, "2")
-    assert types(events) == ["token", "done"]
-    assert "Saved." in events[0]["content"] and "Bob parent_of Kim" in events[0]["content"]
+    assert types(events) == ["token", "token", "done"]
+    assert [e["content"] for e in events[:-1]] == ["O", "K"]
+    assert llm.calls[-1][2] == "Bob has a son"
     assert sum(p.name == "Kim" for p in Story.load(path).people.values()) == 2
-    assert session.pending is None and not llm.calls
+    assert session.pending is None and len(llm.calls) == 1
 
 
 @pytest.mark.parametrize("mention,original", [("Kim Lee", "Kim"), ("Kim", "Kim Lee")])
 def test_partial_name(tmp_path, mention, original):
     session, path, llm = kim_session(tmp_path, mention, original)
     ask(session, path, llm)
-    assert types(send(session, "1")) == ["token", "done"]
+    assert types(send(session, "1")) == ["token", "token", "done"]
     story = Story.load(path)
     assert len(story.people) == 2
     assert (story.people["original"].name, story.people["original"].aliases) == ("Kim Lee", ["Kim"])
@@ -115,7 +116,7 @@ def test_drop_question(tmp_path, answer):
         assert len(Story.load(path).people) == 1
     else:
         assert types(events) == ["token", "done"]
-        assert events[0]["content"] == "Cancelled. Nothing was changed."
+        assert events[0]["content"] == "Okay — I left the story as it was."
         assert path.read_bytes() == before
 
 
@@ -160,9 +161,11 @@ def test_identity_then_attribute_choice(tmp_path):
     before = path.read_bytes()
     assert types(send(session, "Kim Lee is 16")) == ["question", "done"]
     assert types(send(session, "1")) == ["question", "done"]
+    assert session.pending.message == "Kim Lee is 16"
     assert session.pending.kind == "attr_conflict" and path.read_bytes() == before
-    assert types(send(session, "1")) == ["token", "done"]
+    assert types(send(session, "1")) == ["token", "token", "done"]
     saved = Story.load(path)
+    assert llm.calls[-1][2] == "Kim Lee is 16"
     person, = saved.people.values()
     assert person.name == "Kim Lee" and saved.attrs[0].value == "16"
 

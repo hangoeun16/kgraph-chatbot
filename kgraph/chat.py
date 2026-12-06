@@ -1,6 +1,7 @@
 import asyncio
 import logging
 from collections.abc import AsyncIterator
+from contextlib import aclosing
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -62,6 +63,34 @@ class Session:
             overrides[name_key(question.name)] = choice
         return plan(self.story, question.extraction, overrides, attrs)
 
+    async def _reply(self, result: Plan, message: str) -> AsyncIterator[dict[str, str]]:
+        try:
+            previous = self.path.read_bytes()
+        except FileNotFoundError:
+            previous = None
+        updated = commit(self.path, result)
+        logger.info("Plan summary: %s", result.summary)
+        finished = False
+        try:
+            chunks = []
+            context = "\n".join([story_context(updated), *relationship_lines(updated, message)])
+            async for chunk in self.llm.stream(
+                _SYSTEM,
+                context, updated.turns[-20:], message,
+            ):
+                chunks.append(chunk)
+                yield _event("token", chunk)
+            updated.turns.extend([
+                {"role": "user", "content": message},
+                {"role": "assistant", "content": "".join(chunks)},
+            ])
+            updated.save(self.path)
+            self.story = updated
+            finished = True
+        finally:
+            if not finished:
+                _restore(self.path, previous)
+
     async def handle(self, message: str) -> AsyncIterator[dict[str, str]]:
         async with self._lock:
             try:
@@ -74,12 +103,14 @@ class Session:
                     answer = message.strip()
                     if answer.casefold() in {"cancel", "취소"}:
                         self.pending = None
-                        yield _event("token", "Cancelled. Nothing was changed.")
+                        yield _event("token", "Okay — I left the story as it was.")
                         yield _event("done")
                         return
                     result = self._answer(self.pending, answer)
                     if result is None:
                         self.pending = None
+                    else:
+                        message = self.pending.message
 
                 if result is None:
                     extraction = await self.llm.extract(self.story, message)
@@ -87,38 +118,14 @@ class Session:
 
                 if isinstance(result, Question):
                     prompt, _ = question_text(self.story, result)
+                    result.message = message
                     self.pending = result
                     yield _event("question", prompt)
-                elif self.pending is not None:
-                    self.story = commit(self.path, result)
-                    self.pending = None
-                    yield _event("token", "\n".join(["Saved.", *result.summary]))
                 else:
-                    try:
-                        previous = self.path.read_bytes()
-                    except FileNotFoundError:
-                        previous = None
-                    updated = commit(self.path, result)
-                    finished = False
-                    try:
-                        chunks = []
-                        context = "\n".join([story_context(updated), *relationship_lines(updated, message)])
-                        async for chunk in self.llm.stream(
-                            _SYSTEM,
-                            context, updated.turns[-20:], message,
-                        ):
-                            chunks.append(chunk)
-                            yield _event("token", chunk)
-                        updated.turns.extend([
-                            {"role": "user", "content": message},
-                            {"role": "assistant", "content": "".join(chunks)},
-                        ])
-                        updated.save(self.path)
-                        self.story = updated
-                        finished = True
-                    finally:
-                        if not finished:
-                            _restore(self.path, previous)
+                    async with aclosing(self._reply(result, message)) as reply:
+                        async for event in reply:
+                            yield event
+                    self.pending = None
                 yield _event("done")
             except Exception:
                 logger.exception("chat request failed")

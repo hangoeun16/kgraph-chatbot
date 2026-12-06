@@ -32,6 +32,7 @@ class Question:
     parent_names: tuple[str, ...] = ()
     existing_sex: str = "unknown"
     sex_rank: int | None = None
+    message: str = ""
 
 
 def _mentions(extraction):

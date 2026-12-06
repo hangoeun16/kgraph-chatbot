@@ -122,12 +122,21 @@ def test_chat_answer(tmp_path, answer):
     assert types(events) == ["question", "done"]
     assert "Is Dic their first child?" in events[0]["content"]
     assert Story.load(path).to_dict() == before
-    assert types(send(session, answer)) == ["token", "done"]
+    reply = send(session, answer)
+    assert types(reply) == ["token", "done"]
     saved = Story.load(path)
+    if answer != "cancel":
+        assert reply[0]["content"] == "OK"
+        assert "Dic" in session.llm.last_context
+        assert saved.turns == session.story.turns == [
+            {"role": "user", "content": "Dic is their first child"},
+            {"role": "assistant", "content": "OK"},
+        ]
     if answer == "1":
         assert order(saved) == [("Dic", 1), ("Julie", 2), (None, 3)]
     elif answer == "2":
         assert order(saved) == [("Julie", 1), ("Dic", 2), (None, 3)]
     else:
+        assert reply[0]["content"] == "Okay — I left the story as it was."
         assert session.story.to_dict() == before
         assert saved.to_dict() == before
