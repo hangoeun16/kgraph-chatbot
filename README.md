@@ -93,7 +93,9 @@ Then open http://127.0.0.1:8000. Run the tests with `python -m pytest tests -q`.
 
 ### Why I rebuilt it (again)
 
-**v0 (NetworkX).** Family inference was done by heavy prompting: the prompts told the model how to derive
+**v0 (NetworkX).** I chose NetworkX because, among the graph structures I knew, it seemed closest to the
+nature of a family tree: people as nodes and relationships as edges, so the shape of the data intuitively matched
+the shape of a family. Family inference was done by heavy prompting: the prompts told the model how to derive
 grandparents, siblings and aunts or uncles, and several extraction prompts ran for every message. It was slow, and
 possibly because of that, the app sometimes broke after being open for a while. Placeholders were the weakest part:
 node IDs were built from names, so when an unnamed child was renamed, the next message about that child created a
